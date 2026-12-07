@@ -168,6 +168,7 @@ if(recentBusy||promoBusy||bulkBusy)return st.textContent='Дождитесь о�
 const current=recent.length;
 if(!confirm('ПОЛНЫЙ СБРОС «НЕДАВНИХ»\n\nУдалить '+current+' записей: ожидания цен, незавершённые проверки и старую историю?\n\nРеальные цены и участие товаров в акциях Ozon НЕ изменятся. Настройки магазина останутся.\n\nУже участвующие в акции товары не будут автоматически добавлены заново.'))return;
 recentBusy=true;recentRender();
+let didReset=false;
 try{
 const latest=await catalogCache('get',recentKey(client));
 if(client!==$('sellerClient').value.trim())throw Error('Магазин изменился. Сброс отменён.');
@@ -182,10 +183,10 @@ recent=[];recentChosen.clear();showRecentHistory=false;
 $('recentImportRows').replaceChildren();
 if(priceTimers.recent)clearTimeout(priceTimers.recent);
 st.textContent='История и ожидания сброшены ('+old.length+' записей). Старые цены больше не проверяются. При следующей синхронизации текущие участники акции станут исходным состоянием.';
-recentSyncAfter=0;
+recentSyncAfter=0;didReset=true;
 }catch(e){st.textContent='Ошибка полного сброса: '+e.message;}
 finally{recentBusy=false;recentRender();}
-setTimeout(()=>syncRecentActions(true),1100);
+if(didReset)setTimeout(()=>syncRecentActions(true),1100);
 }
 
 async function recentRestore(){let n=++recentEpoch,client=$('sellerClient').value.trim();recent=[];recentChosen.clear();recentRender();if(!client||!$('sellerToken').value.trim())return;try{let d=await catalogCache('get',recentKey(client));if(n!==recentEpoch)return;recent=Array.isArray(d)?d:[];recentRender();if(recent.some(recentPricePending)){const n=recent.filter(recentPricePending).length;$('recentStatus').textContent='Восстановлено ожиданий проверки цены: '+n+'. Проверка возобновится автоматически.';setTimeout(recentResumePrices,1000)}}catch{$('recentStatus').textContent='Ошибка чтения истории'}}
