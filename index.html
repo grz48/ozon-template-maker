@@ -343,8 +343,8 @@ const sameDrafts=ptBatchDrafts.length>0&&lastRecord?.items?.length===ptBatchDraf
 const record=(!ptBatchDrafts.length||sameDrafts)?lastRecord:null;
 const stage=ptBatchStage,flow=ptWorkflow;
 let active=flow.active,done=new Set(flow.done);
-if(stage){active=stage.stage==='checking'?6:5;if(active===6)for(let i=0;i<6;i++)done.add(i);}
-else if(!ptAutoBusy&&record?.task){active=record.complete?7:6;if(record.complete)for(let i=0;i<7;i++)done.add(i);}
+if(stage){active=stage.stage==='checking'?6:stage.stage==='barcode'?7:stage.stage==='validation'?8:5;if(active>=6)for(let i=0;i<6;i++)done.add(i);}
+else if(!ptAutoBusy&&record?.task){active=record.complete?9:(record.processingPhase==='Штрихкоды'?7:record.processingPhase==='Проверка ошибок'?8:6);if(record.complete)for(let i=0;i<9;i++)done.add(i);}
 const head=el('strong',flow.error?'⚠ Процесс остановлен':stage?.message||(ptAutoBusy?'Подготовка партии':record?.complete?'✓ Партия обработана':record?.task?'⟳ Ожидаем результат Ozon':'Пошаговое создание товаров'),p);
 head.style.cssText='display:block;font-size:16px;margin-bottom:12px';
 const steps=el('div','',p);steps.style.cssText='display:grid;gap:8px';
@@ -389,7 +389,23 @@ if(record?.task){
 const info=el('div','',p);info.style.cssText='border-top:1px solid rgba(127,127,150,.2);margin-top:12px;padding-top:12px';
 el('strong','Результат Ozon',info);
 el('p','Задание № '+record.task+' · '+(record.complete?'Обработка завершена':'Проверяется'),info);
-el('p','Импортировано: '+(record.imported||0)+' · Ошибок: '+(record.failed||0),info);
+el('p','Импортировано: '+(record.imported||0)+' / '+(record.items?.length||0)+' · Ошибок импорта: '+(record.failed||0),info);
+el('p','Штрихкодов подтверждено: '+(record.barcodeVerified||0)+' · Проверок характеристик: '+(record.validationVerified||0),info);
+if(record.postErrors?.length){const warns=el('details','',info);warns.open=true;el('summary','Обнаруженные ошибки · '+record.postErrors.length,warns);for(const issue of record.postErrors){let li=el('p','⚠ '+issue,warns);li.style.cssText='font-size:12px;color:#ed9d8d;overflow-wrap:anywhere';}}
+if(record.processingArticle){let progress=el('p','⟳ '+record.processingPhase+': '+record.processingArticle,info);progress.style.fontSize='12px';}
+const checks=record.results||{};
+if(record.items?.length){
+const detail=el('details','',info);el('summary','Проверка по каждому товару · '+record.items.length,detail);
+for(const expected of record.items){
+const state=checks[expected.article]||{},d=el('div','',detail);d.style.cssText='border-top:1px solid rgba(127,127,150,.2);padding:9px 0;font-size:12px';
+el('strong',expected.name||expected.article,d);
+el('div','Артикул: '+expected.article+' · '+(state.import||'Ожидает импорта'),d);
+el('div','Штрихкод: '+(state.barcode||'Ожидает')+(state.codes?.length?' · '+state.codes.join(', '):''),d);
+el('div','Характеристики: '+(state.validation||'Ожидает'),d);
+if(state.barcodeError||state.validationError||state.error){let error=el('div',state.barcodeError||state.validationError||state.error,d);error.style.cssText='color:#ed9d8d;overflow-wrap:anywhere';}
+}
+}
+
 if(Array.isArray(record.lastStatus)&&record.lastStatus.length){
 const list=el('details','',info);el('summary','Статусы товаров · '+record.lastStatus.length,list);
 for(const x of record.lastStatus){let item=el('div',(x.status==='imported'?'✓ ':'◷ ')+(x.offer_id||'Товар')+' · '+x.status+(x.errors?.length?' · '+x.errors.map(e=>e.message||e.code||JSON.stringify(e)).join('; '):''),list);item.style.cssText='padding:7px 0;border-bottom:1px solid rgba(127,127,150,.15);font-size:12px;overflow-wrap:anywhere';}
@@ -474,7 +490,7 @@ record.importComplete=terminal===record.items.length;
 record.imported=imported;record.failed=failed;
 record.barcodeVerified=barcodes;record.validationVerified=validated;
 record.postErrors=postErrors;
-const importedArticles=record.items.filter(x=>lookup.get(String(x.article))?.status==='imported');
+const importedArticles=record.items.filter(x=>{let v=lookup.get(String(x.article));return String(v?.status).toLowerCase()==='imported'&&!(Array.isArray(v.errors)&&v.errors.length)});
 const checkedAll=importedArticles.every(x=>{const z=record.results[String(x.article)];return z?.barcode==='Подтверждён'&&(z.validation==='Проверено'||z.validation==='Ошибка модели')});
 record.complete=record.importComplete&&checkedAll;
 record.processingArticle='';record.processingPhase='';
