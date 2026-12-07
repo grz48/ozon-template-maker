@@ -158,7 +158,7 @@ async function promoAdd(){if(promoBusy||!promoReady){$('promoStatus').textConten
 $('sellerClient').addEventListener('input',promoReset);$('sellerToken').addEventListener('input',promoReset);
 let recent=[],recentChosen=new Set(),recentBusy=false,recentEpoch=0;
 function recentKey(client){return 'recent:'+client}
-async function recentRestore(){let n=++recentEpoch,client=$('sellerClient').value.trim();recent=[];recentChosen.clear();recentRender();if(!client||!$('sellerToken').value.trim())return;try{let d=await catalogCache('get',recentKey(client));if(n!==recentEpoch)return;recent=Array.isArray(d)?d:[];recentRender()}catch{$('recentStatus').textContent='Ошибка чтения истории'}}
+async function recentRestore(){let n=++recentEpoch,client=$('sellerClient').value.trim();recent=[];recentChosen.clear();recentRender();if(!client||!$('sellerToken').value.trim())return;try{let d=await catalogCache('get',recentKey(client));if(n!==recentEpoch)return;recent=Array.isArray(d)?d:[];recentRender();if(recent.some(recentPricePending)){const n=recent.filter(recentPricePending).length;$('recentStatus').textContent='Восстановлено ожиданий проверки цены: '+n+'. Проверка возобновится автоматически.';setTimeout(recentResumePrices,1000)}}catch{$('recentStatus').textContent='Ошибка чтения истории'}}
 function recentConfirmed(d){let v=d.result??d,ids=new Set();for(let key of ['active_product_ids','product_ids','activated_product_ids','successful_product_ids'])if(Array.isArray(v[key]))for(let x of v[key])ids.add(String(typeof x==='object'?x.product_id??x.id:x));for(let x of Array.isArray(v)?v:Array.isArray(v.products)?v.products:[])if(x&&(x.updated===true||x.success===true||x.activated===true)&&!x.errors?.length)ids.add(String(x.product_id??x.id));for(let x of (Array.isArray(v.deactivated_product_ids)?v.deactivated_product_ids:[]))ids.delete(String(x));for(let x of (Array.isArray(v.rejected)?v.rejected:Array.isArray(v.rejected_products)?v.rejected_products:[]))ids.delete(String(x.product_id??x.id??x));return ids}
 async function recentRecord(client,action,batch,d){let ids=recentConfirmed(d),old=await catalogCache('get',recentKey(client)),rows=Array.isArray(old)?old:[];for(let {p,plan} of batch){let prior=rows.find(x=>x.id===String(p.id)&&x.action===action);if(plan.price<=recentThresholdValue())continue;if(prior&&prior.state!=='unconfirmed'&&!ids.has(String(p.id)))continue;rows=rows.filter(x=>!(x.id===String(p.id)&&x.action===action));rows.unshift({id:String(p.id),action,title:promos.find(x=>Number(x.id)===action)?.title||String(action),name:p.card?.name||'Товар '+p.id,offer:p.card?.offer_id||'',photo:productPhoto(p.card),original:plan.price,promo:plan.target,date:prior?.date??Date.now(),state:ids.has(String(p.id))?'waiting':'unconfirmed'})}await catalogCache('put',recentKey(client),rows);if(client===$('sellerClient').value.trim()){recent=rows;recentRender();$('recentStatus').textContent='Записей в истории: '+rows.length}}
 let recentCooldown=0;
@@ -167,11 +167,108 @@ async function recentImport(){if(recentBusy)return;let auth=promoCredentials(),a
 function recentReady(p){return p.state==='waiting'&&Date.now()-p.date>=180000}
 function recentSelect(){for(let p of recent.filter(recentVisible))if(p.state==='waiting'||p.state==='unconfirmed')recentChosen.add(p.id);recentRender()}
 function recentTick(e){let left=Math.max(0,Math.ceil((180000-Date.now()+Number(e.dataset.recentDate))/1000));e.textContent=left?'До изменения цены: '+String(Math.floor(left/60)).padStart(2,'0')+':'+String(left%60).padStart(2,'0'):'✓ Можно изменить цену';e.classList.toggle('ready',left===0);e.style.setProperty('--progress',Math.max(0,Math.min(100,(180-left)/180*100))+'%')}
-function recentRender(){let e=$('recentRows');e.replaceChildren();let hidden=recentHiddenIds();renderHiddenSettings();$('recentHideSelected').disabled=recentBusy;for(let p of recent.filter(p=>!hidden.has(String(p.id))&&(showRecentHistory||recentVisible(p)))){let wrap=el('div','',e);wrap.className='recentCard';let timer=el('div','',wrap);timer.className='recentTimer';if(p.state==='waiting'){timer.dataset.recentDate=String(p.date);recentTick(timer)}else{timer.textContent=p.state==='changed'&&p.priceVerified?'✓ Цена подтверждена: '+p.newPrice+' ₽':p.state==='price_pending'||p.state==='changed'?'Ожидает проверки цены: '+p.newPrice+' ₽':'Ожидает подтверждения участия';timer.classList.toggle('ready',p.state==='changed'&&!!p.priceVerified)}let d=el('div','',wrap);d.className='sellerRow';let c=el('button',recentChosen.has(p.id)?'✓ Выбран':'Выбрать',d);c.type='button';c.className='recentPick';c.disabled=recentBusy||p.state==='changed'||p.state==='price_pending';d.classList.toggle('recentSelected',recentChosen.has(p.id));d.onclick=()=>{if(c.disabled)return;if(recentChosen.has(p.id))recentChosen.delete(p.id);else recentChosen.add(p.id);c.textContent=recentChosen.has(p.id)?'✓ Выбран':'Выбрать';d.classList.toggle('recentSelected',recentChosen.has(p.id))};if(p.photo){let im=el('img','',d);im.src=p.photo;im.loading='lazy';im.referrerPolicy='no-referrer'}let info=el('div','',d);el('strong',p.name,info);el('small',p.offer+' · '+p.title,info);el('small','До изменения: '+p.original+' ₽ · Акция до изменения: '+p.promo+' ₽',info);if(p.newPrice!=null)el('small','Запрошено: '+p.newPrice+' ₽ · Цена API: '+(p.actualPrice??'не проверена')+' · Заявленная: '+(p.declaredPrice??'—')+' · Участие: '+(p.participation??'не проверено'),info);}}
+function recentRender(){let e=$('recentRows');e.replaceChildren();let hidden=recentHiddenIds();renderHiddenSettings();$('recentHideSelected').disabled=recentBusy;for(let p of recent.filter(p=>!hidden.has(String(p.id))&&(showRecentHistory||recentVisible(p)))){let wrap=el('div','',e);wrap.className='recentCard';let timer=el('div','',wrap);timer.className='recentTimer';if(p.state==='waiting'){timer.dataset.recentDate=String(p.date);recentTick(timer)}else{timer.textContent=p.state==='changed'&&p.priceVerified?'✓ Цена подтверждена: '+p.newPrice+' ₽':p.state==='price_pending'||p.state==='changed'?'Ожидает проверки цены: '+p.newPrice+' ₽':'Ожидает подтверждения участия';timer.classList.toggle('ready',p.state==='changed'&&!!p.priceVerified)}let d=el('div','',wrap);d.className='sellerRow';let c=el('button',recentChosen.has(p.id)?'✓ Выбран':'Выбрать',d);c.type='button';c.className='recentPick';c.disabled=recentBusy||p.state==='changed'||p.state==='price_pending';d.classList.toggle('recentSelected',recentChosen.has(p.id));d.onclick=()=>{if(c.disabled)return;if(recentChosen.has(p.id))recentChosen.delete(p.id);else recentChosen.add(p.id);c.textContent=recentChosen.has(p.id)?'✓ Выбран':'Выбрать';d.classList.toggle('recentSelected',recentChosen.has(p.id))};if(p.photo){let im=el('img','',d);im.src=p.photo;im.loading='lazy';im.referrerPolicy='no-referrer'}let info=el('div','',d);el('strong',p.name,info);el('small',p.offer+' · '+p.title,info);el('small','До изменения: '+p.original+' ₽ · Акция до изменения: '+p.promo+' ₽',info);if(p.newPrice!=null)el('small','Запрошено: '+p.newPrice+' ₽ · Цена API: '+(p.actualPrice??'не проверена')+' · Заявленная: '+(p.declaredPrice??'—')+' · Участие: '+(p.participation??'не проверено'),info );if(p.state==='price_pending'){let wait=el('small','',info);wait.className='recent-price-wait';wait.dataset.next=String(p.priceNextCheckAt||0);wait.style.cssText='display:block;color:#f0c88f;font-weight:600;margin-top:6px';if(p.priceLastError)el('small','Последняя проверка: '+p.priceLastError,info).style.color='#f1a9a0';}}}
 let priceCheckAfter=0;
-async function recentCheckPrices(){if(recentBusy||promoBusy)return;if(Date.now()<priceCheckAfter)return $('recentStatus').textContent='Повторите проверку позже';let auth=promoCredentials(),targets=recent.filter(p=>p.newPrice!=null&&(p.state==='changed'||p.state==='price_pending'));if(!targets.length)return $('recentStatus').textContent='Нет отправленных изменений цены';recentBusy=true;priceCheckAfter=Date.now()+60000;try{let found=new Map(),ids=[...new Set(targets.map(p=>String(p.id)))];for(let i=0;i<ids.length;i+=100){let d=await catalogApi('/v5/product/info/prices',{cursor:'',filter:{product_id:ids.slice(i,i+100),visibility:'ALL'},limit:100},auth);if(!Array.isArray(d.items))throw Error('Неизвестный ответ цен');for(let x of d.items)found.set(String(x.product_id),x.price)}await syncCatalogPrices(auth,found);let saved=await catalogCache('get',recentKey(auth.client))||[];for(let p of saved){if(p.newPrice==null)continue;let v=found.get(String(p.id));if(!v)continue;let actual=money(v.price),declared=money(v.declared_price);p.actualPrice=Number.isFinite(actual)?actual:null;p.declaredPrice=Number.isFinite(declared)?declared:null;p.priceVerified=Number.isFinite(actual)&&Math.abs(actual-p.newPrice)<0.005;p.state=p.priceVerified?'changed':'price_pending';p.participation='не проверено'}await catalogCache('put',recentKey(auth.client),saved);if(auth.client===$('sellerClient').value.trim()){recent=saved;recentRender()}for(let action of [...new Set(targets.map(p=>p.action))]){let cursor='',seen=new Set(),members=new Set();while(true){let d=await catalogApi('/v2/actions/products',{action_id:action,limit:100,last_id:cursor},auth),v=d.result??d;if(!Array.isArray(v.products))throw Error('Неизвестный ответ участников');for(let p of v.products)members.add(String(p.id??p.product_id));let next=v.last_id;if(!next||!v.products.length)break;if(seen.has(next))throw Error('Повтор курсора');seen.add(next);cursor=next;await new Promise(r=>setTimeout(r,1000))}for(let p of saved)if(String(p.action)===String(action)&&p.newPrice!=null)p.participation=members.has(String(p.id))?'подтверждено':'не найдено';await catalogCache('put',recentKey(auth.client),saved)}if(auth.client===$('sellerClient').value.trim()){recent=saved;$('recentStatus').textContent='Проверено цен: '+found.size+' · Подтверждено: '+saved.filter(p=>p.priceVerified).length}}catch(e){if(String(e.message).includes('429'))priceCheckAfter=Date.now()+300000;$('recentStatus').textContent='Ошибка проверки: '+e.message}finally{recentBusy=false;recentRender()}}
-async function recentChange(){if(recentBusy)return;let auth=promoCredentials(),price=Number($('recentPrice').value),rows=[...new Map(recent.filter(p=>recentVisible(p)&&recentChosen.has(p.id)&&recentReady(p)).map(p=>[p.id,p])).values()];if(recent.some(p=>recentChosen.has(p.id)&&p.state!=='changed'&&!recentReady(p)))return $('recentStatus').textContent='Дождитесь окончания таймера и подтверждения участия всех выбранных товаров либо снимите с них галочки';if(!rows.length||!Number.isFinite(price)||price<=0||Math.round(price*100)!==price*100&&Math.abs(Math.round(price*100)-price*100)>1e-7)return $('recentStatus').textContent='Выберите готовые товары и корректную цену';if(!confirm('Установить обычную цену '+price+' ₽ для '+rows.length+' товаров? Ozon может изменить условия акции или исключить товары.'))return;recentBusy=true;recentRender();let count=0;try{for(let i=0;i<rows.length;i+=100){let batch=rows.slice(i,i+100),d=await catalogApi('/v1/product/import/prices',{prices:batch.map(p=>({product_id:Number(p.id),price:price.toFixed(2),currency_code:'RUB'}))},auth);let result=d.result;if(!Array.isArray(result))throw Error('Неизвестный ответ API');let ids=new Set(result.filter(p=>p.updated===true&&!(p.errors||[]).length).map(p=>String(p.product_id)));let saved=await catalogCache('get',recentKey(auth.client))||[];for(let p of saved)if(ids.has(p.id)&&p.state==='waiting'){p.state='price_pending';p.newPrice=price;delete p.actualPrice}await catalogCache('put',recentKey(auth.client),saved);count+=ids.size;if(auth.client!==$('sellerClient').value.trim())break;recent=saved;$('recentStatus').textContent='Подтверждено API: '+count+' из '+rows.length+' · '+JSON.stringify(result.filter(p=>!p.updated||p.errors?.length))}}catch(e){$('recentStatus').textContent='Подтверждено: '+count+' · Ошибка: '+e.message}finally{recentBusy=false;recentChosen.clear();recentRender();if(count>0)schedulePriceCheck('recent',auth)}}
-$('sellerClient').addEventListener('input',recentRestore);$('sellerToken').addEventListener('input',recentRestore);setInterval(()=>{for(let e of $('recentRows').querySelectorAll('[data-recent-date]'))recentTick(e)},1000);setInterval(()=>{if(!document.hidden&&recent.some(p=>p.state==='unconfirmed'))recentVerify(true)},300000);recentRestore();restoreCatalog();
+function recentPricePending(p){return p.newPrice!=null&&(p.state==='price_pending'||p.state==='changed'&&(!p.priceVerified||p.participation==='не проверено'))}
+async function recentCheckPrices(auto=false){
+const status=$('recentStatus'),now=Date.now();
+if(auto&&document.hidden)return;
+if(recentBusy||promoBusy){if(!auto)status.textContent='Другая проверка Ozon ещё выполняется. Дождитесь окончания.';return;}
+if(now<priceCheckAfter){if(!auto)status.textContent='Следующая проверка доступна через '+Math.ceil((priceCheckAfter-now)/1000)+' сек. · Ozon ограничивает частоту запросов.';return;}
+let auth;
+try{auth=promoCredentials()}catch(e){if(!auto)status.textContent=e.message;return;}
+const targets=recent.filter(p=>p.newPrice!=null&&(auto?recentPricePending(p)&&(!p.priceNextCheckAt||p.priceNextCheckAt<=now):(p.state==='changed'||p.state==='price_pending')));
+if(!targets.length){if(!auto)status.textContent='Нет товаров для проверки цены';return;}
+const targetIds=new Set(targets.map(p=>String(p.id)));
+recentBusy=true;priceCheckAfter=Date.now()+45000;
+status.textContent='⟳ Проверяем фактические цены '+targetIds.size+' товаров в Ozon…';
+recentRender();
+let found=new Map(),saved=[],errors=[];
+try{
+const ids=[...targetIds];
+for(let i=0;i<ids.length;i+=100){
+const d=await catalogApi('/v5/product/info/prices',{cursor:'',filter:{product_id:ids.slice(i,i+100),visibility:'ALL'},limit:100},auth);
+if(!Array.isArray(d.items))throw Error('Неожиданный ответ Ozon о ценах');
+for(const x of d.items)found.set(String(x.product_id),x.price);
+}
+await syncCatalogPrices(auth,found);
+saved=await catalogCache('get',recentKey(auth.client))||[];
+const checkedAt=Date.now(),actionIds=new Set();
+for(const p of saved)if(targetIds.has(String(p.id))){
+const v=found.get(String(p.id));
+p.priceAttempts=(p.priceAttempts||0)+1;
+p.priceCheckedAt=checkedAt;
+if(!v){p.priceLastError='Ozon не вернул цену товара';p.priceNextCheckAt=checkedAt+90000;continue;}
+const actual=money(v.price),declared=money(v.declared_price);
+p.actualPrice=Number.isFinite(actual)?actual:null;
+p.declaredPrice=Number.isFinite(declared)?declared:null;
+p.priceVerified=Number.isFinite(actual)&&Math.abs(actual-Number(p.newPrice))<0.005;
+p.state=p.priceVerified?'changed':'price_pending';
+p.priceLastError=p.priceVerified?'':'Цена Ozon пока отличается от запрошенной';
+if(p.priceVerified&&!p.priceVerifiedAt)p.priceVerifiedAt=checkedAt;
+p.priceNextCheckAt=checkedAt+(p.priceVerified?90000:Math.min(300000,60000*Math.max(1,Math.ceil(p.priceAttempts/4))));
+if(p.action!=null)actionIds.add(p.action);
+}
+await catalogCache('put',recentKey(auth.client),saved);
+if(auth.client===$('sellerClient').value.trim()){recent=saved;recentRender();}
+for(const action of actionIds){
+try{
+let cursor='',seen=new Set(),members=new Set();
+while(true){
+const d=await catalogApi('/v2/actions/products',{action_id:action,limit:100,last_id:cursor},auth),v=d.result??d;
+if(!Array.isArray(v.products))throw Error('Неизвестный ответ Ozon об участниках');
+for(const p of v.products)members.add(String(p.id??p.product_id));
+const next=v.last_id;
+if(!next||!v.products.length)break;
+if(seen.has(next))throw Error('Повтор курсора участников');
+seen.add(next);cursor=next;
+await new Promise(resolve=>setTimeout(resolve,300));
+}
+for(const p of saved)if(targetIds.has(String(p.id))&&String(p.action)===String(action)){
+p.participation=members.has(String(p.id))?'подтверждено':'не найдено';
+if(p.priceVerified)p.priceNextCheckAt=0;
+}
+}catch(e){
+errors.push('Участие в акции '+action+': '+e.message);
+for(const p of saved)if(targetIds.has(String(p.id))&&String(p.action)===String(action)){
+if(p.priceVerified)p.priceNextCheckAt=Date.now()+120000;
+}
+}
+}
+await catalogCache('put',recentKey(auth.client),saved);
+if(auth.client===$('sellerClient').value.trim()){
+recent=saved;
+const verified=saved.filter(p=>targetIds.has(String(p.id))&&p.priceVerified).length;
+const awaiting=saved.filter(p=>targetIds.has(String(p.id))&&p.state==='price_pending').length;
+status.textContent='Проверено '+found.size+' / '+targetIds.size+' · цена подтверждена: '+verified+' · ещё ожидают: '+awaiting+(errors.length?' · '+errors.join('; '):'');
+}
+}catch(e){
+if(String(e.message).includes('429'))priceCheckAfter=Date.now()+300000;
+errors.push(String(e.message||e));
+try{
+saved=await catalogCache('get',recentKey(auth.client))||[];
+for(const p of saved)if(targetIds.has(String(p.id))&&recentPricePending(p)){
+p.priceLastError=String(e.message||e);
+p.priceNextCheckAt=Math.max(Date.now()+(String(e.message).includes('429')?300000:90000),priceCheckAfter);
+}
+await catalogCache('put',recentKey(auth.client),saved);
+if(auth.client===$('sellerClient').value.trim())recent=saved;
+}catch(err){console.warn('Не удалось сохранить ошибку проверки цен',err);}
+status.textContent='Проверка цены не завершена: '+e.message+' · повторим автоматически.';
+}finally{recentBusy=false;recentRender();}
+}
+function recentResumePrices(){
+if(document.hidden||recentBusy||promoBusy||Date.now()<priceCheckAfter)return;
+if(!$('sellerClient').value.trim()||!$('sellerToken').value.trim())return;
+if(!recent.some(p=>recentPricePending(p)&&(!p.priceNextCheckAt||p.priceNextCheckAt<=Date.now())))return;
+recentCheckPrices(true).catch(e=>{$('recentStatus').textContent='Ошибка автопроверки: '+e.message;});
+}
+setInterval(recentResumePrices,15000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)setTimeout(recentResumePrices,1200);});
+window.addEventListener('pageshow',()=>setTimeout(recentResumePrices,1200));
+
+async function recentChange(){if(recentBusy)return;let auth=promoCredentials(),price=Number($('recentPrice').value),rows=[...new Map(recent.filter(p=>recentVisible(p)&&recentChosen.has(p.id)&&recentReady(p)).map(p=>[p.id,p])).values()];if(recent.some(p=>recentChosen.has(p.id)&&p.state!=='changed'&&!recentReady(p)))return $('recentStatus').textContent='Дождитесь окончания таймера и подтверждения участия всех выбранных товаров либо снимите с них галочки';if(!rows.length||!Number.isFinite(price)||price<=0||Math.round(price*100)!==price*100&&Math.abs(Math.round(price*100)-price*100)>1e-7)return $('recentStatus').textContent='Выберите готовые товары и корректную цену';if(!confirm('Установить обычную цену '+price+' ₽ для '+rows.length+' товаров? Ozon может изменить условия акции или исключить товары.'))return;recentBusy=true;recentRender();let count=0;try{for(let i=0;i<rows.length;i+=100){let batch=rows.slice(i,i+100),d=await catalogApi('/v1/product/import/prices',{prices:batch.map(p=>({product_id:Number(p.id),price:price.toFixed(2),currency_code:'RUB'}))},auth);let result=d.result;if(!Array.isArray(result))throw Error('Неизвестный ответ API');let ids=new Set(result.filter(p=>p.updated===true&&!(p.errors||[]).length).map(p=>String(p.product_id)));let saved=await catalogCache('get',recentKey(auth.client))||[];for(let p of saved)if(ids.has(p.id)&&p.state==='waiting'){p.state='price_pending';p.newPrice=price;p.priceVerified=false;p.priceAttempts=0;p.priceRequestedAt=Date.now();p.priceNextCheckAt=Date.now()+5000;p.priceLastError='';delete p.priceVerifiedAt;delete p.actualPrice}await catalogCache('put',recentKey(auth.client),saved);count+=ids.size;if(auth.client!==$('sellerClient').value.trim())break;recent=saved;$('recentStatus').textContent='Подтверждено API: '+count+' из '+rows.length+' · '+JSON.stringify(result.filter(p=>!p.updated||p.errors?.length))}}catch(e){$('recentStatus').textContent='Подтверждено: '+count+' · Ошибка: '+e.message}finally{recentBusy=false;recentChosen.clear();recentRender();if(count>0)schedulePriceCheck('recent',auth)}}
+$('sellerClient').addEventListener('input',recentRestore);$('sellerToken').addEventListener('input',recentRestore);setInterval(()=>{for(let e of $('recentRows').querySelectorAll('[data-recent-date]'))recentTick(e);for(const el of $('recentRows').querySelectorAll('.recent-price-wait')){const left=Math.max(0,Math.ceil((Number(el.dataset.next)-Date.now())/1000));el.textContent=recentBusy?'⟳ Идёт проверка цены…':left?'Следующая автоматическая проверка через '+Math.floor(left/60)+' мин '+left%60+' сек':'⟳ Ожидается автоматическая проверка';}},1000);setInterval(()=>{if(!document.hidden&&recent.some(p=>p.state==='unconfirmed'))recentVerify(true)},300000);recentRestore();restoreCatalog();
 let bulkChosen=new Set(),bulkPage=0,bulkBusy=false,bulkSent=new Map(),bulkAccount='';
 function bulkScope(){let key=$('sellerClient').value.trim();if(key!==bulkAccount){bulkAccount=key;bulkChosen.clear();bulkSent.clear();bulkPage=0}}
 function bulkList(){let q=$('bulkSearch').value.trim().toLowerCase();return catalog.filter(p=>[p.name,p.offer_id,p.product_id].some(v=>String(v??'').toLowerCase().includes(q))).sort((a,b)=>(Date.parse(b.created_at)||0)-(Date.parse(a.created_at)||0)||Number(b.product_id)-Number(a.product_id))}
@@ -184,7 +281,7 @@ async function syncCatalogPrices(auth,found){if(auth.client!==$('sellerClient').
 let bulkRefreshAfter=0;
 async function bulkRefreshPrices(){if(bulkBusy||recentBusy||promoBusy)return $('bulkStatus').textContent='Дождитесь окончания текущей операции';if(Date.now()<bulkRefreshAfter)return $('bulkStatus').textContent='Повторите через '+Math.ceil((bulkRefreshAfter-Date.now())/1000)+' сек.';let auth=promoCredentials(),ids=[...new Set(catalog.map(p=>String(p.product_id)))];if(!ids.length)return $('bulkStatus').textContent='Сначала загрузите каталог';bulkBusy=true;bulkRefreshAfter=Date.now()+60000;let count=0;bulkRender();try{for(let i=0;i<ids.length;i+=100){if(auth.client!==$('sellerClient').value.trim()||auth.key!==$('sellerToken').value.trim())return;let d=await catalogApi('/v5/product/info/prices',{cursor:'',filter:{product_id:ids.slice(i,i+100),visibility:'ALL'},limit:100},auth);if(!Array.isArray(d.items))throw Error('Неизвестный ответ цен');count+=await syncCatalogPrices(auth,new Map(d.items.map(x=>[String(x.product_id),x.price])));$('bulkStatus').textContent='Обновлено цен: '+count+' / '+ids.length;if(i+100<ids.length)await new Promise(r=>setTimeout(r,1000))}$('bulkStatus').textContent='Обновлено цен: '+count+' / '+ids.length+(count<ids.length?' · Для остальных сохранены прежние цены':'')}catch(e){if(String(e.message).includes('429'))bulkRefreshAfter=Date.now()+300000;$('bulkStatus').textContent='Обновлено: '+count+' · '+e.message}finally{bulkBusy=false;bulkRender()}}
 const priceTimers={};
-function schedulePriceCheck(kind,auth){clearTimeout(priceTimers[kind]);let status=$(kind==='bulk'?'bulkStatus':'recentStatus');let due=Math.max(Date.now()+5000,kind==='bulk'?bulkCheckAfter:priceCheckAfter);status.textContent+=' · Автопроверка через '+Math.ceil((due-Date.now())/1000)+' сек.';priceTimers[kind]=setTimeout(async()=>{if(auth.client!==$('sellerClient').value.trim()||auth.key!==$('sellerToken').value.trim())return;if(bulkBusy||recentBusy||promoBusy){schedulePriceCheck(kind,auth);return}status.textContent='Проверяем фактическую цену в Ozon…';try{if(kind==='bulk')await bulkCheck();else await recentCheckPrices()}catch(e){status.textContent='Ошибка автопроверки: '+e.message}},Math.max(0,due-Date.now()))}
+function schedulePriceCheck(kind,auth){clearTimeout(priceTimers[kind]);if(kind==='recent'){priceTimers.recent=setTimeout(recentResumePrices,5200);return;}let status=$(kind==='bulk'?'bulkStatus':'recentStatus');let due=Math.max(Date.now()+5000,kind==='bulk'?bulkCheckAfter:priceCheckAfter);status.textContent+=' · Автопроверка через '+Math.ceil((due-Date.now())/1000)+' сек.';priceTimers[kind]=setTimeout(async()=>{if(auth.client!==$('sellerClient').value.trim()||auth.key!==$('sellerToken').value.trim())return;if(bulkBusy||recentBusy||promoBusy){schedulePriceCheck(kind,auth);return}status.textContent='Проверяем фактическую цену в Ozon…';try{if(kind==='bulk')await bulkCheck();else await recentCheckPrices()}catch(e){status.textContent='Ошибка автопроверки: '+e.message}},Math.max(0,due-Date.now()))}
 var showRecentHistory=false;
 function recentThresholdValue(){try{let v=localStorage.getItem('recentThreshold:'+$('sellerClient').value.trim());return v===null?300:Number(v)}catch{return 300}}
 var showRecentHidden=false;
