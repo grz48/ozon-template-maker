@@ -1,0 +1,100 @@
+/* Sticker sheet layout: browser-only port of the user's Telegram/Pillow workflow. */
+(()=>{
+'use strict';
+const DPI=600, PAGE=[210,297], MM=DPI/25.4;
+const modes=[
+['66×91 мм',66,91,3,3,2,.1],
+['67×96 мм',67,96,3,3,2,.1],
+['58×40 мм — штрихкод + товар',58,40,0,0,2,.1,'second'],
+['66×91 мм — линии реза',66,91,3,3,2,.1,'black',.1],
+['58×40 мм — разные наклейки Ozon',58,40,0,0,2,1,'multiple'],
+['80×80 мм — 3×2',80,80,3,2,2,.1],
+['50×75 мм — без линий',50,75,3,3,2.5,.1],
+['50×75 мм — линии реза',50,75,3,3,2.5,.1,'black',.1],
+['58×58 мм — без линий',58,58,5,3,2,.4],
+['58×58 мм — чёрные линии',58,58,5,3,2,.4,'black',.12],
+['58×58 мм — белые линии',58,58,5,3,2,.4,'white',.12],
+['100×70 мм — поворот 90°, белые линии',100,70,4,2,2.5,0,'white',.05,90],
+['100×70 мм — поворот 90°, чёрные линии',100,70,4,2,2.5,0,'black',.04,90]
+];
+const $=id=>document.getElementById(id);
+let results=[],busy=false;
+const px=mm=>Math.trunc(mm*MM);
+function cfg(){
+const m=modes[Number($('stickerFormat').value)||0];
+const [title,w,h,rr,cc,min,spacing,line,thickness,rotate]=m;
+let rows=rr,cols=cc;
+if(!rows){cols=Math.floor((PAGE[0]-2*min)/(w+spacing));rows=Math.floor((PAGE[1]-2*min)/(h+spacing));}
+const tw=cols*w+(cols-1)*spacing,th=rows*h+(rows-1)*spacing;
+const border=Math.max(min,Math.min((PAGE[0]-tw)/2,(PAGE[1]-th)/2));
+return {title,w,h,rows,cols,border,spacing,line,thickness,rotate,tw,th,second:line==='second',multiple:line==='multiple'};
+}
+function info(c){return c.rows+' × '+c.cols+' = '+(c.rows*c.cols)+' наклеек на листе · '+c.w+'×'+c.h+' мм';}
+window.stickerChanged=()=>{
+const c=cfg();$('stickerModeInfo').textContent=info(c);$('stickerSecondWrap').hidden=!c.second;
+$('stickerFiles').multiple=c.multiple;
+$('stickerFilesInfo').textContent=c.multiple?'Можно загрузить несколько разных изображений.':'Выберите одно изображение.';
+};
+window.stickerFilesChanged=()=>{$('stickerFilesInfo').textContent=Array.from($('stickerFiles').files||[]).map(f=>f.name).join(', ')||'Файлы не выбраны';};
+function clearResults(){for(const r of results)URL.revokeObjectURL(r.url);results=[];$('stickerResults').replaceChildren();$('stickerSaveAll').hidden=true;}
+window.stickerClear=()=>{clearResults();$('stickerFiles').value='';$('stickerSecond').value='';$('stickerStatus').textContent='';stickerChanged();};
+function loadImage(file){return new Promise((resolve,reject)=>{const url=URL.createObjectURL(file),im=new Image();im.onload=()=>{URL.revokeObjectURL(url);resolve(im)};im.onerror=()=>{URL.revokeObjectURL(url);reject(Error('Не удалось открыть '+file.name))};im.src=url;});}
+function canvasPage(){const c=document.createElement('canvas');c.width=px(PAGE[0]);c.height=px(PAGE[1]);const x=c.getContext('2d',{alpha:false});x.fillStyle='white';x.fillRect(0,0,c.width,c.height);x.imageSmoothingEnabled=true;x.imageSmoothingQuality='high';return [c,x];}
+function paste(x,im,c,row,col){
+const iw=px(c.w),ih=px(c.h),gap=px(c.spacing),border=px(c.border),left=border+col*(iw+gap),top=border+row*(ih+gap);
+if(c.rotate){x.save();x.translate(left+iw/2,top+ih/2);x.rotate(c.rotate*Math.PI/180);x.drawImage(im,-ih/2,-iw/2,ih,iw);x.restore();}
+else x.drawImage(im,left,top,iw,ih);
+}
+function lines(x,c,canvas){
+if(!c.thickness)return;
+const iw=px(c.w),ih=px(c.h),gap=px(c.spacing),b=px(c.border);
+const thick=Math.max(1,Math.round(c.thickness*MM));
+x.fillStyle=c.line;
+for(let col=0;col<=c.cols;col++){const xx=b+col*(iw+gap);x.fillRect(xx,b,thick,canvas.height-2*b);}
+for(let row=0;row<=c.rows;row++){const yy=b+row*(ih+gap);x.fillRect(b,yy,canvas.width-2*b,thick);}
+}
+function blob(c){return new Promise((resolve,reject)=>c.toBlob(b=>b?resolve(b):reject(Error('Не удалось создать PNG')),'image/png'));}
+async function saveResult(r){
+const file=new File([r.blob],r.name,{type:'image/png'});
+if(navigator.canShare&&navigator.share&&navigator.canShare({files:[file]})){
+try{await navigator.share({files:[file],title:r.name});return;}catch(e){if(e.name==='AbortError')return;}
+}
+const a=document.createElement('a');a.href=r.url;a.download=r.name;document.body.append(a);a.click();a.remove();
+}
+window.stickerSaveAll=async()=>{for(const r of results)await saveResult(r);};
+window.stickerGenerate=async()=>{
+if(busy)return;
+const files=[...$('stickerFiles').files],c=cfg(),status=$('stickerStatus');
+if(!files.length){status.textContent='Выберите изображение.';return;}
+if(c.second&&!$('stickerSecond').files.length){status.textContent='Загрузите второе изображение.';return;}
+if(c.tw>PAGE[0]||c.th>PAGE[1]){status.textContent='Выбранная сетка не помещается на А4.';return;}
+busy=true;$('stickerGenerate').disabled=true;clearResults();
+try{
+status.textContent='Подготавливаем изображения…';
+const images=await Promise.all((c.multiple?files:[files[0]]).map(loadImage));
+const second=c.second?await loadImage($('stickerSecond').files[0]):null;
+const ipp=c.rows*c.cols,pages=c.multiple?Math.ceil(images.length/ipp):1;
+for(let p=0;p<pages;p++){
+status.textContent='Формируем лист '+(p+1)+' из '+pages+'…';
+const [canvas,x]=canvasPage();
+for(let n=0;n<ipp;n++){
+const im=c.multiple?images[p*ipp+n]:(c.second&&n===ipp-1?second:images[0]);
+if(!im)break;
+paste(x,im,c,Math.floor(n/c.cols),n%c.cols);
+}
+lines(x,c,canvas);
+const b=await blob(canvas),name='nakleyki_A4_'+(p+1)+'.png',url=URL.createObjectURL(b);
+const r={blob:b,name,url};results.push(r);
+const item=document.createElement('div');item.className='panel';
+const preview=document.createElement('img');preview.src=url;preview.alt='Лист '+(p+1);preview.style='width:100%;height:auto;max-height:420px;object-fit:contain;background:white';
+const caption=document.createElement('p');caption.textContent='Лист '+(p+1)+' · '+(b.size/1048576).toFixed(1)+' МБ · '+canvas.width+'×'+canvas.height+' px';
+const button=document.createElement('button');button.textContent='Сохранить в галерею';button.className='primary';button.onclick=()=>saveResult(r);
+item.append(preview,caption,button);$('stickerResults').append(item);
+await new Promise(resolve=>setTimeout(resolve,0));
+}
+$('stickerSaveAll').hidden=results.length<2;
+status.textContent='Готово: '+results.length+' лист(ов). Выберите «Сохранить в галерею».';
+}catch(e){status.textContent='Ошибка: '+e.message;}finally{busy=false;$('stickerGenerate').disabled=false;}
+};
+const select=$('stickerFormat');if(select){modes.forEach((m,i)=>{const o=document.createElement('option');o.value=i;o.textContent=m[0];select.append(o)});stickerChanged();}
+})();
