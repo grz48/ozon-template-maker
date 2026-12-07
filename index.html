@@ -398,7 +398,96 @@ for(const x of record.lastStatus){let item=el('div',(x.status==='imported'?'✓ 
 }
 
 async function ptSendBatch(){if(ptBatchBusy||ybBusy)return;let st=$('ptBatchImportStatus'),auth={client:ptClient(),key:$('sellerToken').value.trim()},rows=[...ptBatchDrafts],key='ptBatchImport:'+auth.client;if(!auth.key||rows.length<1||rows.length>50||rows.some(r=>r.client!==auth.client))return st.textContent='Подготовьте от 1 до 50 товаров текущего магазина';let previous=JSON.parse(localStorage.getItem(key)||'null');if(previous&&!previous.complete){await ptCheckBatch();previous=JSON.parse(localStorage.getItem(key)||'null');if(previous&&!previous.complete)return st.textContent+='\nПредыдущая партия ещё не завершена. Не отправляем повторно.';}await ptBatchColors();if(!$('ptBatchStatus').textContent.startsWith('Назначено цветов:'))return st.textContent='Проверка моделей не прошла';ptBuildPayload();if(rows.some(r=>!r.payloadPreview||r.payloadErrors?.length))return st.textContent='Исправьте ошибки сборки';let items=rows.map(r=>structuredClone(r.payloadPreview)),ids=items.map(x=>x.offer_id);if(new Set(ids).size!==ids.length)return st.textContent='Повторяющиеся артикулы';for(let x of items){if(!x.images.length||x.images.length>15)return st.textContent='Некорректное количество изображений';for(let a of x.attributes)if(a.id===4180)a.values=[{dictionary_value_id:0,value:x.name}];x.attributes=x.attributes.filter(a=>a.id!==8229)}if(!confirm('Создать '+items.length+' НОВЫХ товаров?\n'+items.map(x=>x.offer_id+' · '+x.name+' · '+x.price+' ₽ · модель '+(x.attributes.find(a=>a.id===9048)?.values?.[0]?.value??'')).join('\n')))return;ptBatchBusy=true;ptBatchProgress('links','Подготовка ссылок на изображения…',0,items.length);$('ptSendBatchButton').disabled=true;try{let call=(p,b)=>catalogApi(p,b,auth,AbortSignal.timeout(60000)),links=new Map();for(let x of items){st.textContent='Подготовка ссылок: '+(items.indexOf(x)+1)+' / '+items.length;ptBatchProgress('links','Подготовка ссылок: '+(items.indexOf(x)+1)+' из '+items.length,items.indexOf(x)+1,items.length);let urls=[];for(let u of x.images){if(!links.has(u)){let d=await fetch('https://cloud-api.yandex.net/v1/disk/public/resources/download?public_key='+encodeURIComponent(u));if(!d.ok)throw Error('Яндекс Диск '+d.status);let j=await d.json();if(!j.href?.startsWith('https://'))throw Error('Нет прямой ссылки');links.set(u,j.href)}urls.push(links.get(u))}x.images=urls;if(x.color_image&&(data.productTemplates||[]).find(t=>t.id===rows[items.indexOf(x)].templateId)?.colorImageMode==='source'){if(!links.has(x.color_image))links.set(x.color_image,await ptDirectColor(x.color_image));x.color_image=links.get(x.color_image)}}ptBatchProgress('check','Проверяем свободные артикулы в Ozon…',items.length,items.length);let d=await call('/v3/product/list',{filter:{visibility:'ALL',offer_id:ids},limit:1000,last_id:''});if(!Array.isArray(d.result?.items)||d.result.items.length||Number(d.result.total??0)>0)throw Error('Артикул занят или проверка не завершена');if(auth.client!==ptClient()||auth.key!==$('sellerToken').value.trim()||rows.some((r,i)=>r!==ptBatchDrafts[i])||rows.length!==ptBatchDrafts.length)throw Error('Партия изменилась');if(previous?.complete)ptArchiveBatch(auth.client,previous);let record={date:Date.now(),items:items.map(x=>({article:x.offer_id,name:x.name,stock:ptStockPlan(rows[items.indexOf(x)],auth.client),model:x.attributes.find(a=>a.id===9048)?.values?.[0]?.value})),complete:false};localStorage.setItem(key,JSON.stringify(record));ptBatchProgress('send','Отправляем партию в Ozon…',items.length,items.length);let res=await call('/v3/product/import',{items});if(!res.result?.task_id)throw Error('Нет task_id: '+JSON.stringify(res));record.task=res.result.task_id;localStorage.setItem(key,JSON.stringify(record));ptBatchStage=null;ptBatchVisualRender();st.textContent='Партия принята: '+record.task+'. Автоматическая проверка запущена.';ptScheduleBatch(auth.client,record.task)}catch(e){st.textContent='Ошибка: '+e.message+'\nЕсли запрос уже отправлен, не повторяйте создание без проверки кабинета.';ptBatchProgress('error','Ошибка: '+e.message,0,0)}finally{ptBatchBusy=false;$('ptSendBatchButton').disabled=false;ptBatchVisualRender()}}
-async function ptCheckBatch(){if(ptBatchBusy||ybBusy)return;let st=$('ptBatchImportStatus'),auth={client:ptClient(),key:$('sellerToken').value.trim()},key='ptBatchImport:'+auth.client,record=JSON.parse(localStorage.getItem(key)||'null');if(!record?.task)return st.textContent='Нет номера задания. При неизвестном результате проверьте артикулы в кабинете.';ptBatchBusy=true;ptBatchProgress('checking','⟳ Проверяем результаты партии в Ozon…',0,record.items.length);try{let call=(p,b)=>catalogApi(p,b,auth,AbortSignal.timeout(60000)),d=await call('/v1/product/import/info',{task_id:record.task}),items=d.result?.items;if(!Array.isArray(items))throw Error('Неизвестный ответ');st.textContent=JSON.stringify(d,null,2);let ok=0;record.results=record.results||{};for(let expected of record.items){let x=items.find(y=>y.offer_id===expected.article);if(x?.status!=='imported'||!Array.isArray(x.errors)||x.errors.length)continue;let id=Number(x.product_id);if(!Number.isSafeInteger(id)||id<=0)continue;ok++;st.textContent+='\n'+expected.article+':';try{if(record.results[expected.article]?.checked)continue;mcTrack(auth.client,id,expected.article,expected.name);if(expected.stock)sqEnqueue(auth.client,id,expected);await ptEnsureBarcode(auth,id,expected.article,st,record.task);let a=await call('/v4/product/info/attributes',{filter:{product_id:[String(id)],visibility:'ALL'},limit:100,last_id:''}),p=a.result?.find(y=>String(y.id??y.product_id)===String(id)),name=p?.attributes?.find(y=>y.id===9048)?.values?.[0]?.value;st.textContent+='\nМодель: '+(name??'не получена')+' · '+(name===expected.model?'название совпадает':'требует проверки')+' · ID '+(p?.model_info?.model_id??'неизвестен')}catch(e){st.textContent+='\nПроверка: '+e.message}}let terminal=record.items.filter(e=>{let x=items.find(y=>y.offer_id===e.article);return x&&(['failed','rejected','declined','error'].includes(String(x.status).toLowerCase())||(x.status==='imported'&&Number(x.product_id)>0))}).length;record.complete=terminal===record.items.length;record.imported=ok;record.failed=terminal-ok;st.textContent+='\nЗавершено: '+terminal+' / '+record.items.length+' · успешно без ошибок: '+ok+' · с ошибками: '+record.failed+(record.complete?' · можно создавать новую партию':' · есть незавершённые товары');record.lastStatus=items.map(x=>({offer_id:x.offer_id,status:x.status,errors:x.errors,product_id:x.product_id}));localStorage.setItem(key,JSON.stringify(record));ptBatchStage=null;ptBatchVisualRender();st.textContent+='\nИмпортировано '+ok+' / '+record.items.length+'; фактическое объединение проверьте по ID моделей.'}catch(e){st.textContent+='\nОшибка: '+e.message;ptBatchProgress('error','Ошибка проверки: '+e.message)}finally{ptBatchBusy=false;ptBatchVisualRender()}}
+async function ptCheckBatch(){
+if(ptBatchBusy||ybBusy)return;
+let st=$('ptBatchImportStatus'),auth={client:ptClient(),key=$('sellerToken').value.trim()},key='ptBatchImport:'+auth.client,record=JSON.parse(localStorage.getItem(key)||'null');
+if(!record?.task){st.textContent='Нет номера задания. При неизвестном результате проверьте артикулы в кабинете.';return;}
+ptBatchBusy=true;
+let persist=()=>{localStorage.setItem(key,JSON.stringify(record));ptBatchVisualRender()};
+try{
+ptBatchProgress('checking','⟳ Получаем статусы импорта Ozon…',0,record.items.length);
+let call=(p,b)=>catalogApi(p,b,auth,AbortSignal.timeout(60000));
+let d=await call('/v1/product/import/info',{task_id:record.task}),items=d.result?.items;
+if(!Array.isArray(items))throw Error('Неизвестный ответ Ozon о партии');
+st.textContent=JSON.stringify(d,null,2);
+record.results=record.results||{};
+const lookup=new Map(items.map(x=>[String(x.offer_id),x]));
+const failedStates=new Set(['failed','rejected','declined','error']);
+let terminal=0,imported=0,failed=0,barcodes=0,validated=0,postErrors=[];
+record.processingArticle='';record.processingPhase='';
+record.lastStatus=items.map(x=>({offer_id:x.offer_id,status:x.status,errors:x.errors,product_id:x.product_id}));
+persist();
+for(const expected of record.items){
+if(auth.client!==ptClient()||auth.key!==$('sellerToken').value.trim())throw Error('Магазин изменился во время проверки');
+const article=String(expected.article),item=lookup.get(article),phase=record.results[article]||{};
+record.results[article]=phase;
+if(!item)continue;
+const status=String(item.status||'').toLowerCase(),errors=Array.isArray(item.errors)?item.errors:[];
+if(failedStates.has(status)||status==='imported'&&errors.length){
+terminal++;failed++;phase.import='Ошибка импорта';
+phase.error=errors.map(x=>x.message||x.code||JSON.stringify(x)).join('; ')||status;
+postErrors.push(article+': '+phase.error);continue;
+}
+const id=Number(item.product_id);
+if(status!=='imported'||!Number.isSafeInteger(id)||id<=0)continue;
+terminal++;imported++;phase.import='Импортирован';phase.productId=id;
+record.processingArticle=article;
+st.textContent+='\nПроверяем '+article;
+if(phase.barcode!=='Подтверждён'){
+record.processingPhase='Штрихкоды';
+ptBatchProgress('barcode','⟳ Проверяем штрихкод: '+article,barcodes,imported);
+persist();
+try{
+mcTrack(auth.client,id,article,expected.name);
+const result=await ptEnsureBarcode(auth,id,article,st,record.task,true);
+if(result?.verified){phase.barcode='Подтверждён';phase.codes=result.codes;delete phase.barcodeError;}
+else phase.barcode='Ожидаем генерацию';
+}catch(e){phase.barcode='Повторная проверка';phase.barcodeError=String(e.message||e);st.textContent+='\nШтрихкод: '+phase.barcodeError;}
+}
+if(phase.barcode==='Подтверждён')barcodes++;
+if(phase.barcode==='Подтверждён'&&phase.validation!=='Проверено'&&phase.validation!=='Ошибка модели'){
+record.processingPhase='Проверка ошибок';
+ptBatchProgress('validation','⟳ Проверяем модель и характеристики: '+article,validated,imported);
+persist();
+try{
+const attr=await call('/v4/product/info/attributes',{filter:{product_id:[String(id)],visibility:'ALL'},limit:100,last_id:''});
+const info=attr.result?.find(y=>String(y.id??y.product_id)===String(id));
+if(!info)throw Error('Товар не найден при проверке характеристик');
+const model=info.attributes?.find(y=>Number(y.id)===9048)?.values?.[0]?.value;
+phase.modelName=model??'Не указано';
+phase.modelId=info.model_info?.model_id??null;
+if(expected.model&&String(model)!==String(expected.model)){
+phase.validation='Ошибка модели';
+phase.validationError='Ожидалась модель «'+expected.model+'», получена «'+(model??'не найдена')+'»';
+}else{phase.validation='Проверено';delete phase.validationError;}
+}catch(e){phase.validation='Повторная проверка';phase.validationError=String(e.message||e);}
+}
+if(phase.barcode==='Подтверждён'&&phase.validation==='Проверено'){
+validated++;
+if(expected.stock)try{sqEnqueue(auth.client,id,expected)}catch(e){postErrors.push(article+' · постановка остатков в очередь: '+e.message)}
+}
+if(phase.validation==='Ошибка модели')postErrors.push(article+': '+phase.validationError);
+record.processingArticle='';record.processingPhase='';
+persist();
+}
+record.importComplete=terminal===record.items.length;
+record.imported=imported;record.failed=failed;
+record.barcodeVerified=barcodes;record.validationVerified=validated;
+record.postErrors=postErrors;
+const importedArticles=record.items.filter(x=>lookup.get(String(x.article))?.status==='imported');
+const checkedAll=importedArticles.every(x=>{const z=record.results[String(x.article)];return z?.barcode==='Подтверждён'&&(z.validation==='Проверено'||z.validation==='Ошибка модели')});
+record.complete=record.importComplete&&checkedAll;
+record.processingArticle='';record.processingPhase='';
+record.lastChecked=Date.now();
+persist();
+st.textContent+='\nИмпортировано '+imported+' / '+record.items.length+' · штрихкодов '+barcodes+' · проверок '+validated+' · ошибок импорта '+failed+' · проблем после импорта '+postErrors.length+(record.complete?'\nПроверки завершены.':'\nАвтоматическая проверка продолжится.');
+ptBatchStage=null;ptBatchVisualRender();
+}catch(e){
+st.textContent+='\nОшибка проверки: '+e.message;
+ptBatchProgress('error','Ошибка проверки: '+e.message);
+}finally{ptBatchBusy=false;ptBatchVisualRender();}
+}
+
 let ptBatchTimer=null,ptBatchAutoAttempts=0;setTimeout(()=>{ptBatchVisualRender()},0);
 function ptScheduleBatch(client,task){clearTimeout(ptBatchTimer);ptBatchAutoAttempts=0;let tick=async()=>{if(ptClient()!==client)return;let r=JSON.parse(localStorage.getItem('ptBatchImport:'+client)||'null');if(!r||r.task!==task||r.complete)return;if(ptBatchBusy||ybBusy){ptBatchTimer=setTimeout(tick,10000);return}await ptCheckBatch();r=JSON.parse(localStorage.getItem('ptBatchImport:'+client)||'null');if(r?.task===task&&!r.complete&&++ptBatchAutoAttempts<40)ptBatchTimer=setTimeout(tick,15000)};ptBatchTimer=setTimeout(tick,10000)}
 function ptArchiveBatch(client,r){let key='ptBatchHistory:'+client,h=JSON.parse(localStorage.getItem(key)||'[]');if(!h.some(x=>x.task===r.task))h.unshift(r);localStorage.setItem(key,JSON.stringify(h.slice(0,30)))}
