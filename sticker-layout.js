@@ -104,6 +104,7 @@ stickerCustomPreview();
 };
 function stickerCustomButtons(){
 const own=!!customModeSelected();
+$('stickerCustomActions').hidden=!own;
 $('stickerEditCustom').hidden=!own;
 $('stickerDeleteCustom').hidden=!own;
 }
@@ -143,8 +144,9 @@ window.stickerDeleteCustomMode=()=>{
 if(busy)return;
 const current=customModeSelected();if(!current)return;
 if(!confirm('Удалить собственный режим «'+customLabel(current)+'»? Стандартные режимы не затрагиваются.'))return;
-customModes=customModes.filter(x=>x.id!==current.id);
-try{localStorage.setItem(CUSTOM_STORE_KEY,JSON.stringify(customModes.map(({fitRows,fitCols,...rest})=>rest)));}catch(e){$('stickerCustomMessage').textContent='Ошибка удаления: '+e.message;return;}
+const nextModes=customModes.filter(x=>x.id!==current.id);
+try{localStorage.setItem(CUSTOM_STORE_KEY,JSON.stringify(nextModes.map(({fitRows,fitCols,...rest})=>rest)));}catch(e){$('stickerCustomMessage').textContent='Ошибка удаления: '+e.message;return;}
+customModes=nextModes;
 editingCustomId=null;$('stickerCancelCustom').hidden=true;
 populateStickerModes(0);
 $('stickerCustomMessage').textContent='Режим удалён. Все стандартные режимы сохранены.';
@@ -161,7 +163,7 @@ const override=cutOverrides[index],custom=index>=ORIGINAL_MODE_COUNT;return {tit
 }
 function info(c){return c.rows+' × '+c.cols+' = '+(c.rows*c.cols)+' наклеек на листе · '+c.w+'×'+c.h+' мм'+(c.custom?' · '+(c.line==='black'?'чёрная линия '+c.thickness+' мм':'белый промежуток '+c.spacing+' мм'):'');}
 window.stickerChanged=()=>{
-const c=cfg();$('stickerModeInfo').textContent=info(c);if(!$('stickerMixed').checked){$('stickerManual').hidden=true;$('stickerManual').open=false;}$('stickerSecondWrap').hidden=$('stickerMixed').checked||!c.second;
+const c=cfg();const selected=customModeSelected();if(editingCustomId&&editingCustomId!==selected?.id){editingCustomId=null;$('stickerCancelCustom').hidden=true;$('stickerCustomMessage').textContent='Редактирование предыдущего режима отменено.';}$('stickerModeInfo').textContent=info(c);if(!$('stickerMixed').checked){$('stickerManual').hidden=true;$('stickerManual').open=false;}$('stickerSecondWrap').hidden=$('stickerMixed').checked||!c.second;
 $('stickerFiles').multiple=c.multiple||$('stickerMixed').checked;
 $('stickerFilesInfo').textContent=$('stickerMixed').checked?'Загрузите изображения и задайте количество каждого.':(c.multiple?'Можно загрузить несколько разных изображений.':'Выберите одно изображение.');stickerLineUi();stickerCustomButtons();
 };
