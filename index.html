@@ -263,7 +263,50 @@ function sqWrite(c,q){localStorage.setItem(sqKey(c),JSON.stringify(q))}
 function sqConfig(c){return JSON.parse(localStorage.getItem('ptStockIntervals:'+c)||'{"first":5,"retry":3}')}
 function sqSave(){let c=ptClient(),first=Number($('sqFirst').value),retry=Number($('sqRetry').value);if(![first,retry].every(n=>Number.isSafeInteger(n)&&n>=1&&n<=1440))return alert('Введите от 1 до 1440 минут');localStorage.setItem('ptStockIntervals:'+c,JSON.stringify({first,retry}));sqRender()}
 function sqEnqueue(c,id,e){let q=sqRead(c);if(q.some(x=>x.id===id&&x.stock.warehouse===e.stock.warehouse))return;let now=Date.now();q.push({id,article:e.article,name:e.name,stock:structuredClone(e.stock),created:now,next:now+sqConfig(c).first*60000,status:'Ожидание'});sqWrite(c,q);sqRender()}
-function sqRender(){let c=ptClient(),p=$('sqRows');if(!p)return;p.replaceChildren();let cfg=sqConfig(c);$('sqFirst').value=cfg.first;$('sqRetry').value=cfg.retry;let q=sqRead(c);el('p','В очереди: '+q.filter(x=>!x.stock.done&&!x.expired).length+' · завершено: '+q.filter(x=>x.stock.done).length,p);for(let x of q.slice().reverse()){let d=el('div','',p);el('strong',x.name+' · '+x.article,d);el('p','Остаток: '+x.stock.qty+' · склад '+x.stock.warehouse+' · '+x.status+(!x.stock.done&&!x.expired?' · следующая попытка '+new Date(x.next).toLocaleString():''),d);if(x.error){let err=el('p',x.error,d);err.style.overflowWrap='anywhere'}}}
+function sqCountdown(ms){let sec=Math.max(0,Math.ceil(ms/1000));return String(Math.floor(sec/3600)).padStart(2,'0')+':'+String(Math.floor(sec%3600/60)).padStart(2,'0')+':'+String(sec%60).padStart(2,'0')}
+function sqUpdateVisualTimers(){
+const now=Date.now();
+for(const d of document.querySelectorAll('#sqRows [data-sq-next]')){
+const next=Number(d.dataset.sqNext),start=Number(d.dataset.sqStart),left=next-now;
+const timer=d.querySelector('.sq-countdown'),bar=d.querySelector('.sq-progress-fill'),label=d.querySelector('.sq-timer-label');
+if(timer)timer.textContent=left>0?sqCountdown(left):'00:00:00';
+if(bar){let percent=Math.max(0,Math.min(100,(now-start)/Math.max(1,next-start)*100));bar.style.width=percent+'%';bar.style.background=left<=0?'#e7a14d':'#7566e8';}
+if(label)label.textContent=left<=0?'Время подошло · ожидание обработки':'До следующей попытки';
+}}
+function sqRender(){
+let c=ptClient(),p=$('sqRows');if(!p)return;
+p.replaceChildren();let cfg=sqConfig(c);$('sqFirst').value=cfg.first;$('sqRetry').value=cfg.retry;
+let q=sqRead(c),pending=q.filter(x=>!x.stock.done&&!x.expired),done=q.filter(x=>x.stock.done),expired=q.filter(x=>x.expired&&!x.stock.done);
+let summary=el('div','',p);summary.style.cssText='display:flex;flex-wrap:wrap;gap:8px;margin:12px 0';
+for(const [title,count,color] of [['В очереди',pending.length,'#7868e8'],['Завершено',done.length,'#239b76'],['Истекло',expired.length,'#c68b45']]){
+let chip=el('span',title+': '+count,summary);chip.style.cssText='padding:7px 11px;border:1px solid '+color+';border-radius:10px;font-size:13px;font-weight:600';
+}
+const renderItem=(x,parent)=>{
+const d=el('div','',parent);d.style.cssText='padding:13px;margin:10px 0;border:1px solid var(--border,#44485a);border-radius:12px;background:rgba(127,127,150,.055);overflow-wrap:anywhere';
+const heading=el('strong',x.name+' · '+x.article,d);heading.style.cssText='display:block;font-size:14px;line-height:1.45';
+const state=el('div','',d);state.style.cssText='margin-top:8px;font-size:13px;opacity:.9';state.textContent='Остаток: '+x.stock.qty+' · склад '+x.stock.warehouse+' · '+x.status;
+if(!x.stock.done&&!x.expired){
+const interval=(x.next-x.created>0&&x.status==='Ожидание')?cfg.first:cfg.retry;
+d.dataset.sqNext=String(x.next);d.dataset.sqStart=String(x.next-interval*60000);
+const line=el('div','',d);line.style.cssText='display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap';
+const label=el('span','До следующей попытки',line);label.className='sq-timer-label';label.style.cssText='font-size:12px;opacity:.8';
+const timer=el('strong','',line);timer.className='sq-countdown';timer.style.cssText='font-size:19px;font-variant-numeric:tabular-nums;letter-spacing:.5px';
+const track=el('div','',d);track.style.cssText='height:7px;border-radius:20px;background:rgba(127,127,150,.22);overflow:hidden;margin:8px 0';
+const fill=el('div','',track);fill.className='sq-progress-fill';fill.style.cssText='height:100%;width:0%;border-radius:20px;transition:width 1s linear';
+const when=el('small','Попытка: '+new Date(x.next).toLocaleString(),d);when.style.opacity='.7';
+}
+if(x.error){let err=el('p',x.error,d);err.style.cssText='font-size:12px;color:#e5a56c;overflow-wrap:anywhere';}
+};
+for(const x of pending.slice().sort((a,b)=>a.next-b.next))renderItem(x,p);
+if(done.length||expired.length){
+const history=el('details','',p);history.style.cssText='margin-top:14px;padding:10px;border:1px solid var(--border,#44485a);border-radius:10px';
+const sum=el('summary','Завершённые и истёкшие · '+(done.length+expired.length),history);sum.style.cursor='pointer';
+for(const x of q.filter(x=>x.stock.done||x.expired).reverse())renderItem(x,history);
+}
+sqUpdateVisualTimers();
+}
+setInterval(()=>{if(document.visibilityState==='visible')sqUpdateVisualTimers()},1000);
+
 async function sqTick(){if(sqBusy||ptBatchBusy||ybBusy)return;let c=ptClient(),key=$('sellerToken').value.trim();if(!c||!key)return;let q=sqRead(c),x=q.find(x=>!x.stock.done&&!x.expired&&x.next<=Date.now());if(!x)return;sqBusy=true;try{if(Date.now()-x.created>=86400000){x.expired=true;x.status='Истекли 24 часа';return}x.status='Обработка';let st={textContent:''};await ptApplyStock({client:c,key},x.id,x,st);x.status=x.stock.done?'Подтверждён':'Ожидание подтверждения';x.error=''}catch(e){x.status=x.stock.accepted?'Ожидание подтверждения':'Повтор позже';x.error=e.message}finally{x.next=Date.now()+sqConfig(c).retry*60000;let latest=sqRead(c),i=latest.findIndex(y=>y.id===x.id&&y.stock.warehouse===x.stock.warehouse);if(i>=0){latest[i]=x;sqWrite(c,latest)}sqBusy=false;if(c===ptClient())sqRender()}}
 setInterval(()=>{sqTick().catch(e=>console.warn(e))},15000);
 async function ptColorCanvas(f){let im=new Image();im.src=f.src;await im.decode();let c=document.createElement('canvas'),scale=Math.min(1,6000/Math.max(im.naturalWidth,im.naturalHeight));c.width=Math.max(1,Math.round(im.naturalWidth*scale));c.height=Math.max(1,Math.round(im.naturalHeight*scale));let ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);ctx.drawImage(im,0,0,c.width,c.height);return c}
