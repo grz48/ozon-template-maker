@@ -238,6 +238,7 @@ if(p.priceVerified)p.priceNextCheckAt=Date.now()+120000;
 await catalogCache('put',recentKey(auth.client),saved);
 if(auth.client===$('sellerClient').value.trim()){
 recent=saved;
+if(saved.some(p=>targetIds.has(String(p.id))&&p.priceVerifiedAt&&Date.now()-p.priceVerifiedAt<60000))setTimeout(()=>{if(!recentBusy)recentRender()},61000);
 const verified=saved.filter(p=>targetIds.has(String(p.id))&&p.priceVerified).length;
 const awaiting=saved.filter(p=>targetIds.has(String(p.id))&&p.state==='price_pending').length;
 status.textContent='Проверено '+found.size+' / '+targetIds.size+' · цена подтверждена: '+verified+' · ещё ожидают: '+awaiting+(errors.length?' · '+errors.join('; '):'');
@@ -290,7 +291,7 @@ function recentHiddenKey(){return 'recentHidden:'+ $('sellerClient').value.trim(
 function recentHiddenIds(){try{return new Set(JSON.parse(localStorage.getItem(recentHiddenKey())||'[]').map(String))}catch{return new Set()}}
 function recentHideSelected(){if(recentBusy)return;let ids=recentHiddenIds(),selected=recent.filter(p=>recentVisible(p)&&recentChosen.has(p.id));if(!selected.length)return $('recentStatus').textContent='Выберите товары для скрытия';for(let p of selected)ids.add(String(p.id));try{localStorage.setItem(recentHiddenKey(),JSON.stringify([...ids]));scheduleAutoBackup()}catch{return $('recentStatus').textContent='Не удалось сохранить исключения'}recentChosen.clear();recentRender();$('recentStatus').textContent='Скрыто товаров: '+new Set(selected.map(p=>String(p.id))).size}
 function recentUnhide(id){if(recentBusy)return;let ids=recentHiddenIds();ids.delete(String(id));try{localStorage.setItem(recentHiddenKey(),JSON.stringify([...ids]));scheduleAutoBackup()}catch{return $('recentStatus').textContent='Не удалось сохранить исключения'}recentChosen.clear();recentRender()}
-function recentVisible(p){if(recentHiddenIds().has(String(p.id))||p.inactive)return false;let v=money(p.actualPrice??p.original);return Number.isFinite(v)&&v>recentThresholdValue()}
+function recentVisible(p){if(recentHiddenIds().has(String(p.id)))return false;if(p.state==='price_pending')return true;if(p.priceVerified&&p.priceVerifiedAt&&Date.now()-p.priceVerifiedAt<60000)return true;if(p.inactive)return false;let v=money(p.actualPrice??p.original);return Number.isFinite(v)&&v>recentThresholdValue()}
 function saveRecentThreshold(){let v=Number($('recentThreshold').value);if(!$('recentThreshold').value.trim()||!Number.isFinite(v)||v<0)return $('thresholdStatus').textContent='Введите корректный порог';localStorage.setItem('recentThreshold:'+$('sellerClient').value.trim(),String(v));scheduleAutoBackup();recentChosen.clear();recentRender();$('thresholdStatus').textContent='Сохранено: '+v+' ₽';syncRecentActions()}
 function loadRecentThreshold(){$('recentThreshold').value=String(recentThresholdValue())}
 let recentSyncAfter=0;
