@@ -205,7 +205,16 @@ if(!resume){ptWorkflowStep('Черновики');stage='Черновики';st.t
 ptWorkflowStep('Артикулы');stage='Артикулы';st.textContent=stage+'…';await ptBatchArticles();check();if(!$('ptBatchStatus').textContent.startsWith('Проверено '+rows.length+' уникальных')||rows.some(r=>!/^[0-9]+$/.test(String(r.article??''))))throw Error($('ptBatchStatus').textContent);ptWorkflowNote('Артикулы',rows.length+' уникальных цифровых артикулов проверены по каталогу Ozon');
 ptWorkflowStep('Модели и цвета');stage='Модели и цвета';st.textContent=stage+'…';await ptBatchColors();check();if(!$('ptBatchStatus').textContent.startsWith('Назначено цветов:')||rows.some(r=>!r.newModel&&!r.colors?.length))throw Error($('ptBatchStatus').textContent);ptWorkflowNote('Модели и цвета',rows.length+' товаров · '+rows.filter(r=>r.newModel).length+' новых моделей · '+rows.filter(r=>r.colors?.length).length+' с назначенными цветами');
 }else{rows=ptBatchDrafts;check();if(!ybPlan||ybPlan.rows.length!==rows.length||ybPlan.rows.some((r,i)=>r!==rows[i]))throw Error('Нет подходящего плана загрузки')}
-ptWorkflowStep('Изображения');stage='Изображения';st.textContent='Черновики, артикулы, модели — готовы.\nЗагрузка изображений…';await ybRun(resume);check();if(!ybPlan||rows.some(r=>!r.imagePublicUrls?.length)||[...ybPlan.tasks.values()].some(t=>!t.publicUrl))throw Error($('ybStatus').textContent||'Загрузка не завершена');ptWorkflowNote('Изображения',ybPlan.tasks.size+' файлов на Диске · порядок слайдов сохранён для '+rows.length+' товаров');
+ptWorkflowStep('Изображения');stage='Изображения';st.textContent='Черновики, артикулы, модели — готовы.\nЗагрузка изображений…';await ybRun(resume);check();
+for(let round=1;round<=2&&ybPlan&&[...ybPlan.tasks.values()].some(x=>!x.publicUrl);round++){
+const missing=[...ybPlan.tasks.values()].filter(x=>!x.publicUrl);
+if(missing.every(x=>/Диск HTTP 401|Диск HTTP 403|недостаточно места|quota exceeded|Загрузка HTTP 413/i.test(x.error||'')))break;
+st.textContent='Изображения: автоматически повторяем '+missing.length+' неудачных загрузок · проход '+round+' из 2…';
+ptWorkflowNote('Изображения','Повторяем '+missing.length+' файлов. Готовые слайды не перезагружаются.');
+await new Promise(r=>setTimeout(r,1500*round));check();
+await ybRun(true);check();
+}
+if(!ybPlan||rows.some(r=>!r.imagePublicUrls?.length)||[...ybPlan.tasks.values()].some(t=>!t.publicUrl))throw Error($('ybStatus').textContent||'Загрузка не завершена');ptWorkflowNote('Изображения',ybPlan.tasks.size+' файлов на Диске · порядок слайдов сохранён для '+rows.length+' товаров');
 ptWorkflowStep('Характеристики');stage='Характеристики';st.textContent='Изображения готовы. Проверка характеристик…';ptBuildPayload();check();if(rows.some(r=>!r.payloadPreview||!Array.isArray(r.payloadErrors)||r.payloadErrors.length)||!$('ptPayloadStatus').textContent.startsWith('Локально собрано без замечаний: '+rows.length+' / '+rows.length+'.'))throw Error('Откройте результаты проверки характеристик');ptWorkflowNote('Характеристики',rows.length+' из '+rows.length+' товаров без ошибок локальной проверки');
 ptWorkflowFinish('Характеристики');st.textContent='Готово: '+rows.length+' / '+rows.length+' товаров. '+($('ptAutoSend').checked?'Переходим к подтверждению отправки в Ozon.':'Проверьте черновики и нажмите «Создать партию». На Ozon ничего не отправлено.');
 if($('ptAutoSend').checked){ptBatchProgress('ready','Подготовка завершена. Ожидается подтверждение отправки…',rows.length,rows.length);await ptSendBatch();}
@@ -327,7 +336,7 @@ function ptWorkflowError(name,message){ptWorkflow.error=String(message);ptBatchV
 function ptWorkflowUpload(plan){
 if(!plan)return;
 let all=[...plan.tasks.values()],done=all.filter(x=>x.publicUrl).length,failed=all.filter(x=>x.error&&!x.publicUrl).length;
-ptWorkflow.upload={done,failed,total:all.length,folder:plan.folder,items:all.map((x,i)=>({name:(x.slide?.name||'Слайд')+' · '+(x.source?.name||'изображение'),status:x.publicUrl?'Готово':x.state||'Ожидает',error:x.publicUrl?'':x.error||'',attempt:x.attempt||0}))};
+ptWorkflow.upload={done,failed,total:all.length,folder:plan.folder,items:all.map((x,i)=>({name:(x.slide?.name||'Слайд')+' · '+(x.source?.name||'изображение'),status:x.publicUrl?'Готово':x.state||'Ожидает',error:x.publicUrl?'':x.error||'',attempt:x.attempt||0})),products:plan.mapping.map(m=>({name:m.row.name,article:m.row.article,slides:m.keys.map((k,i)=>({name:plan.tasks.get(k)?.slide?.name||'Слайд '+(i+1),status:plan.tasks.get(k)?.publicUrl?'Готово':plan.tasks.get(k)?.error||plan.tasks.get(k)?.state||'Ожидает'}))}))};
 ptBatchVisualRender();
 }
 const ptBatchSteps=['Черновики','Артикулы','Модели и цвета','Изображения','Характеристики','Отправка','Проверка Ozon','Штрихкоды','Проверка ошибок'];
@@ -371,6 +380,15 @@ for(const item of u.items){
 const row=el('div','',list);row.style.cssText='font-size:12px;padding:7px 0;border-top:1px solid rgba(127,127,150,.18);overflow-wrap:anywhere';
 const h=el('div',(item.error?'⚠ ':item.status==='Готово'?'✓ ':'◷ ')+item.name,row);h.style.fontWeight='600';
 const desc=el('div',item.error?('Ошибка: '+item.error):(item.status+(item.attempt>1?' · попытка '+item.attempt:'')),row);desc.style.cssText='margin-top:3px;opacity:.82;color:'+(item.error?'#ed9d8d':'inherit');
+}
+}
+if(u.products?.length){
+const products=el('details','',box);products.style.marginTop='9px';
+el('summary','Порядок слайдов по товарам · '+u.products.length,products).style.cursor='pointer';
+for(const product of u.products){
+const productRow=el('details','',products);productRow.style.cssText='padding:7px 0;border-top:1px solid rgba(127,127,150,.15)';
+el('summary',product.name+' · '+product.slides.filter(x=>x.status==='Готово').length+'/'+product.slides.length+' слайдов',productRow);
+product.slides.forEach((slide,i)=>{const entry=el('div',(i+1)+'. '+slide.name+' — '+slide.status,productRow);entry.style.cssText='padding:4px 8px;font-size:12px;overflow-wrap:anywhere';});
 }
 }
 if(u.failed&&!ptAutoBusy&&!ybBusy&&!ptBatchBusy){
