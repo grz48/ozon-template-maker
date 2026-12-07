@@ -18,7 +18,7 @@ const modes=[
 ['100×70 мм — поворот 90°, чёрные линии',100,70,4,2,2.5,0,'black',.04,90]
 ];
 const $=id=>document.getElementById(id);
-let results=[],busy=false,cutOverrides={},cutUnlocked=false;
+let results=[],busy=false,cutOverrides={},cutUnlocked=false,mixedCounts=[];
 const px=mm=>Math.trunc(mm*MM);
 function cfg(){
 const m=modes[Number($('stickerFormat').value)||0];
@@ -31,9 +31,9 @@ const override=cutOverrides[Number($('stickerFormat').value)||0];return {title,w
 }
 function info(c){return c.rows+' × '+c.cols+' = '+(c.rows*c.cols)+' наклеек на листе · '+c.w+'×'+c.h+' мм';}
 window.stickerChanged=()=>{
-const c=cfg();$('stickerModeInfo').textContent=info(c);$('stickerSecondWrap').hidden=!c.second;
-$('stickerFiles').multiple=c.multiple;
-$('stickerFilesInfo').textContent=c.multiple?'Можно загрузить несколько разных изображений.':'Выберите одно изображение.';stickerLineUi();
+const c=cfg();$('stickerModeInfo').textContent=info(c);$('stickerSecondWrap').hidden=$('stickerMixed').checked||!c.second;
+$('stickerFiles').multiple=c.multiple||$('stickerMixed').checked;
+$('stickerFilesInfo').textContent=$('stickerMixed').checked?'Загрузите изображения и задайте количество каждого.':(c.multiple?'Можно загрузить несколько разных изображений.':'Выберите одно изображение.');stickerLineUi();
 };
 function stickerLineUi(){
 const c=cfg(),hasLines=!!c.thickness,controls=$('stickerLineControls'),unlock=$('stickerUnlock');
@@ -59,22 +59,38 @@ if(!Number.isFinite(thickness)||thickness<0.01||thickness>2||!['black','white'].
 cutOverrides[index]={thickness,line};stickerLineUi();
 };
 window.stickerResetLines=()=>{if(!confirm('Вернуть стандартные линии реза для выбранного режима?'))return;delete cutOverrides[Number($('stickerFormat').value)||0];stickerLineUi();};
+window.stickerMixedChanged=()=>{
+const mixed=$('stickerMixed').checked;
+$('stickerFiles').multiple=mixed||cfg().multiple;
+$('stickerSecondWrap').hidden=mixed||!cfg().second;
+if(!mixed&&$('stickerFiles').files.length>1){$('stickerFiles').value='';}
+stickerFilesChanged();
+};
 let stickerThumbUrls=[];
 function stickerClearThumbs(){for(const url of stickerThumbUrls)URL.revokeObjectURL(url);stickerThumbUrls=[];$('stickerThumbs').replaceChildren();}
 window.stickerFilesChanged=()=>{
 stickerClearThumbs();
-const files=Array.from($('stickerFiles').files||[]);
+const files=Array.from($('stickerFiles').files||[]),mixed=$('stickerMixed').checked;
+mixedCounts=files.map(()=>1);
 $('stickerFilesInfo').textContent=files.length?('Загружено изображений: '+files.length):'Файлы не выбраны';
 for(const file of files){
 const url=URL.createObjectURL(file);stickerThumbUrls.push(url);
 const tile=document.createElement('div');tile.style='width:108px;max-width:calc(50% - 6px);background:#292d39;border:1px solid #41475a;border-radius:10px;padding:6px;overflow:hidden';
 const im=document.createElement('img');im.src=url;im.alt=file.name;im.style='width:100%;height:90px;object-fit:contain;display:block;border-radius:5px;background:#fff';
 const name=document.createElement('div');name.textContent=file.name;name.title=file.name;name.style='font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:5px;color:#eef0fa';
-tile.append(im,name);$('stickerThumbs').append(tile);
+tile.append(im,name);
+if(mixed){
+const label=document.createElement('label');label.textContent='Штук:';label.style='font-size:12px;padding:4px 0';
+const qty=document.createElement('input');qty.type='number';qty.min='1';qty.max='999';qty.step='1';qty.value='1';qty.style='width:90%;min-height:36px;margin:2px 0';
+const index=Array.from($('stickerFiles').files).indexOf(file);
+qty.onchange=()=>{const v=Number(qty.value);if(!Number.isSafeInteger(v)||v<1||v>999){qty.value=String(mixedCounts[index]);return;}mixedCounts[index]=v;};
+label.append(qty);tile.append(label);
+}
+$('stickerThumbs').append(tile);
 }
 };
 function clearResults(){for(const r of results)URL.revokeObjectURL(r.url);results=[];$('stickerResults').replaceChildren();$('stickerSaveAll').hidden=true;}
-window.stickerClear=()=>{clearResults();stickerClearThumbs();$('stickerFiles').value='';$('stickerSecond').value='';$('stickerStatus').textContent='';stickerChanged();};
+window.stickerClear=()=>{clearResults();stickerClearThumbs();mixedCounts=[];$('stickerFiles').value='';$('stickerSecond').value='';$('stickerStatus').textContent='';stickerChanged();};
 function loadImage(file){return new Promise((resolve,reject)=>{const url=URL.createObjectURL(file),im=new Image();im.onload=()=>{URL.revokeObjectURL(url);resolve(im)};im.onerror=()=>{URL.revokeObjectURL(url);reject(Error('Не удалось открыть '+file.name))};im.src=url;});}
 function canvasPage(){const c=document.createElement('canvas');c.width=px(PAGE[0]);c.height=px(PAGE[1]);const x=c.getContext('2d',{alpha:false});x.fillStyle='white';x.fillRect(0,0,c.width,c.height);x.imageSmoothingEnabled=true;x.imageSmoothingQuality='high';return [c,x];}
 function paste(x,im,c,row,col){
@@ -101,21 +117,23 @@ const a=document.createElement('a');a.href=r.url;a.download=r.name;document.body
 window.stickerSaveAll=async()=>{for(const r of results)await saveResult(r);};
 window.stickerGenerate=async()=>{
 if(busy)return;
-const files=[...$('stickerFiles').files],c=cfg(),status=$('stickerStatus');
+const files=[...$('stickerFiles').files],c=cfg(),status=$('stickerStatus'),mixed=$('stickerMixed').checked;
 if(!files.length){status.textContent='Выберите изображение.';return;}
-if(c.second&&!$('stickerSecond').files.length){status.textContent='Загрузите второе изображение.';return;}
+if(c.second&&!mixed&&!$('stickerSecond').files.length){status.textContent='Загрузите второе изображение.';return;}
 if(c.tw>PAGE[0]||c.th>PAGE[1]){status.textContent='Выбранная сетка не помещается на А4.';return;}
 busy=true;$('stickerGenerate').disabled=true;clearResults();
 try{
 status.textContent='Подготавливаем изображения…';
-const images=await Promise.all((c.multiple?files:[files[0]]).map(loadImage));
-const second=c.second?await loadImage($('stickerSecond').files[0]):null;
-const ipp=c.rows*c.cols,pages=c.multiple?Math.ceil(images.length/ipp):1;
+const images=await Promise.all((mixed||c.multiple?files:[files[0]]).map(loadImage));
+const second=c.second&&!mixed?await loadImage($('stickerSecond').files[0]):null;
+const ipp=c.rows*c.cols;
+const sequence=mixed?images.flatMap((im,i)=>Array(mixedCounts[i]||1).fill(im)):images;
+const pages=mixed||c.multiple?Math.ceil(sequence.length/ipp):1;
 for(let p=0;p<pages;p++){
 status.textContent='Формируем лист '+(p+1)+' из '+pages+'…';
 const [canvas,x]=canvasPage();
 for(let n=0;n<ipp;n++){
-const im=c.multiple?images[p*ipp+n]:(c.second&&n===ipp-1?second:images[0]);
+const im=mixed||c.multiple?sequence[p*ipp+n]:(c.second&&n===ipp-1?second:images[0]);
 if(!im)break;
 paste(x,im,c,Math.floor(n/c.cols),n%c.cols);
 }
