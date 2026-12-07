@@ -35,9 +35,22 @@ const c=cfg();$('stickerModeInfo').textContent=info(c);$('stickerSecondWrap').hi
 $('stickerFiles').multiple=c.multiple;
 $('stickerFilesInfo').textContent=c.multiple?'Можно загрузить несколько разных изображений.':'Выберите одно изображение.';
 };
-window.stickerFilesChanged=()=>{$('stickerFilesInfo').textContent=Array.from($('stickerFiles').files||[]).map(f=>f.name).join(', ')||'Файлы не выбраны';};
+let stickerThumbUrls=[];
+function stickerClearThumbs(){for(const url of stickerThumbUrls)URL.revokeObjectURL(url);stickerThumbUrls=[];$('stickerThumbs').replaceChildren();}
+window.stickerFilesChanged=()=>{
+stickerClearThumbs();
+const files=Array.from($('stickerFiles').files||[]);
+$('stickerFilesInfo').textContent=files.length?('Загружено изображений: '+files.length):'Файлы не выбраны';
+for(const file of files){
+const url=URL.createObjectURL(file);stickerThumbUrls.push(url);
+const tile=document.createElement('div');tile.style='width:108px;max-width:calc(50% - 6px);background:#292d39;border:1px solid #41475a;border-radius:10px;padding:6px;overflow:hidden';
+const im=document.createElement('img');im.src=url;im.alt=file.name;im.style='width:100%;height:90px;object-fit:contain;display:block;border-radius:5px;background:#fff';
+const name=document.createElement('div');name.textContent=file.name;name.title=file.name;name.style='font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:5px;color:#eef0fa';
+tile.append(im,name);$('stickerThumbs').append(tile);
+}
+};
 function clearResults(){for(const r of results)URL.revokeObjectURL(r.url);results=[];$('stickerResults').replaceChildren();$('stickerSaveAll').hidden=true;}
-window.stickerClear=()=>{clearResults();$('stickerFiles').value='';$('stickerSecond').value='';$('stickerStatus').textContent='';stickerChanged();};
+window.stickerClear=()=>{clearResults();stickerClearThumbs();$('stickerFiles').value='';$('stickerSecond').value='';$('stickerStatus').textContent='';stickerChanged();};
 function loadImage(file){return new Promise((resolve,reject)=>{const url=URL.createObjectURL(file),im=new Image();im.onload=()=>{URL.revokeObjectURL(url);resolve(im)};im.onerror=()=>{URL.revokeObjectURL(url);reject(Error('Не удалось открыть '+file.name))};im.src=url;});}
 function canvasPage(){const c=document.createElement('canvas');c.width=px(PAGE[0]);c.height=px(PAGE[1]);const x=c.getContext('2d',{alpha:false});x.fillStyle='white';x.fillRect(0,0,c.width,c.height);x.imageSmoothingEnabled=true;x.imageSmoothingQuality='high';return [c,x];}
 function paste(x,im,c,row,col){
