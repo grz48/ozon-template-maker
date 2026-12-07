@@ -18,7 +18,7 @@ const modes=[
 ['100×70 мм — поворот 90°, чёрные линии',100,70,4,2,2.5,0,'black',.04,90]
 ];
 const $=id=>document.getElementById(id);
-let results=[],busy=false,cutOverrides={},cutUnlocked=false,mixedCounts=[];
+let results=[],busy=false,cutOverrides={},cutUnlocked=false,mixedCounts=[],manualState=null,selectedSlot=null;
 const px=mm=>Math.trunc(mm*MM);
 function cfg(){
 const m=modes[Number($('stickerFormat').value)||0];
@@ -89,7 +89,7 @@ label.append(qty);tile.append(label);
 $('stickerThumbs').append(tile);
 }
 };
-function clearResults(){for(const r of results)URL.revokeObjectURL(r.url);results=[];$('stickerResults').replaceChildren();$('stickerSaveAll').hidden=true;}
+function clearResults(){manualState=null;selectedSlot=null;$('stickerManual').hidden=true;$('stickerManualPages').replaceChildren();for(const r of results)URL.revokeObjectURL(r.url);results=[];$('stickerResults').replaceChildren();$('stickerSaveAll').hidden=true;}
 window.stickerClear=()=>{clearResults();stickerClearThumbs();mixedCounts=[];$('stickerFiles').value='';$('stickerSecond').value='';$('stickerStatus').textContent='';stickerChanged();};
 function loadImage(file){return new Promise((resolve,reject)=>{const url=URL.createObjectURL(file),im=new Image();im.onload=()=>{URL.revokeObjectURL(url);resolve(im)};im.onerror=()=>{URL.revokeObjectURL(url);reject(Error('Не удалось открыть '+file.name))};im.src=url;});}
 function canvasPage(){const c=document.createElement('canvas');c.width=px(PAGE[0]);c.height=px(PAGE[1]);const x=c.getContext('2d',{alpha:false});x.fillStyle='white';x.fillRect(0,0,c.width,c.height);x.imageSmoothingEnabled=true;x.imageSmoothingQuality='high';return [c,x];}
@@ -129,11 +129,13 @@ const second=c.second&&!mixed?await loadImage($('stickerSecond').files[0]):null;
 const ipp=c.rows*c.cols;
 const sequence=mixed?images.flatMap((im,i)=>Array(mixedCounts[i]||1).fill(im)):images;
 const pages=mixed||c.multiple?Math.ceil(sequence.length/ipp):1;
+const slots=Array.from({length:pages*ipp},(_,i)=>mixed||c.multiple?(sequence[i]||null):(c.second&&i===ipp-1?second:images[0]));
+manualState={slots,original:slots.slice(),c,pages,ipp};
 for(let p=0;p<pages;p++){
 status.textContent='Формируем лист '+(p+1)+' из '+pages+'…';
 const [canvas,x]=canvasPage();
 for(let n=0;n<ipp;n++){
-const im=mixed||c.multiple?sequence[p*ipp+n]:(c.second&&n===ipp-1?second:images[0]);
+const im=manualState.slots[p*ipp+n];
 if(!im)break;
 paste(x,im,c,Math.floor(n/c.cols),n%c.cols);
 }
@@ -148,8 +150,61 @@ item.append(preview,caption,button);$('stickerResults').append(item);
 await new Promise(resolve=>setTimeout(resolve,0));
 }
 $('stickerSaveAll').hidden=results.length<2;
+renderManual();
 status.textContent='Готово: '+results.length+' лист(ов). Выберите «Сохранить в галерею».';
 }catch(e){status.textContent='Ошибка: '+e.message;}finally{busy=false;$('stickerGenerate').disabled=false;}
+};
+
+function renderManual(){
+const state=manualState,root=$('stickerManualPages');root.replaceChildren();
+if(!state)return;
+$('stickerManual').hidden=false;
+for(let p=0;p<state.pages;p++){
+const wrap=document.createElement('div');wrap.style='width:min(100%,360px)';
+const heading=document.createElement('p');heading.textContent='Лист '+(p+1);wrap.append(heading);
+const grid=document.createElement('div');grid.style='display:grid;grid-template-columns:repeat('+state.c.cols+',minmax(0,1fr));gap:4px;padding:8px;border-radius:8px;background:#fff';
+for(let n=0;n<state.ipp;n++){
+const idx=p*state.ipp+n,im=state.slots[idx];
+const cell=document.createElement('button');cell.type='button';cell.style='margin:0;padding:2px;min-width:0;min-height:44px;aspect-ratio:'+state.c.w+'/'+state.c.h+';border:2px solid '+(selectedSlot===idx?'#6558e8':'#aaa')+';background:#f2f2f2;color:#333;overflow:hidden';
+cell.title='Позиция '+(n+1)+(im?' — нажмите для обмена':' — пусто');
+if(im){const pic=document.createElement('img');pic.src=im.src;pic.alt='Наклейка '+(n+1);pic.style='width:100%;height:100%;object-fit:fill;display:block';cell.append(pic);}
+else cell.textContent='＋';
+cell.onclick=()=>manualPick(idx);grid.append(cell);
+}
+wrap.append(grid);root.append(wrap);
+}
+}
+function manualPick(idx){
+if(busy||!manualState)return;
+if(selectedSlot===null){selectedSlot=idx;renderManual();return;}
+if(selectedSlot===idx){selectedSlot=null;renderManual();return;}
+const state=manualState,first=selectedSlot;selectedSlot=null;
+[state.slots[first],state.slots[idx]]=[state.slots[idx],state.slots[first]];
+renderManual();
+updateManualPages([Math.floor(first/state.ipp),Math.floor(idx/state.ipp)]).catch(e=>{$('stickerStatus').textContent='Ошибка обновления листа: '+e.message;});
+}
+async function updateManualPages(pageIndices){
+if(!manualState||busy)return;
+busy=true;$('stickerGenerate').disabled=true;
+const state=manualState;
+try{
+for(const p of [...new Set(pageIndices)]){
+const [canvas,x]=canvasPage();
+for(let n=0;n<state.ipp;n++){const im=state.slots[p*state.ipp+n];if(im)paste(x,im,state.c,Math.floor(n/state.c.cols),n%state.c.cols);}
+lines(x,state.c,canvas);
+const b=await blob(canvas),old=results[p],url=URL.createObjectURL(b);
+if(!old){URL.revokeObjectURL(url);continue;}
+URL.revokeObjectURL(old.url);old.url=url;old.blob=b;
+const item=$('stickerResults').children[p],preview=item.querySelector('img'),caption=item.querySelector('p');
+preview.src=url;caption.textContent='Лист '+(p+1)+' · '+(b.size/1048576).toFixed(1)+' МБ · '+canvas.width+'×'+canvas.height+' px';
+}
+$('stickerStatus').textContent='Расположение обновлено. Листы готовы к сохранению.';
+}finally{busy=false;$('stickerGenerate').disabled=false;}
+}
+window.stickerResetOrder=()=>{
+if(!manualState||busy)return;
+manualState.slots=manualState.original.slice();selectedSlot=null;renderManual();
+updateManualPages(Array.from({length:manualState.pages},(_,i)=>i)).catch(e=>{$('stickerStatus').textContent=e.message;});
 };
 const select=$('stickerFormat');if(select){modes.forEach((m,i)=>{const o=document.createElement('option');o.value=i;o.textContent=m[0];select.append(o)});stickerChanged();}
 })();
