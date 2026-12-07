@@ -20,20 +20,149 @@ const modes=[
 const $=id=>document.getElementById(id);
 let results=[],busy=false,cutOverrides={},cutUnlocked=false,mixedCounts=[],manualState=null,selectedSlot=null;
 const px=mm=>Math.trunc(mm*MM);
+const ORIGINAL_MODE_COUNT=modes.length;
+const CUSTOM_STORE_KEY='stickerCustomModes:v1';
+let customModes=[],editingCustomId=null;
+function validateCustom(raw){
+if(!raw||typeof raw!=='object')throw Error('Некорректный режим');
+const number=(v,label,min,max)=>{if(v===null||v===undefined||String(v).trim()==='')throw Error('Укажите '+label);const n=Number(v);if(!Number.isFinite(n)||n<min||n>max)throw Error(label+': допускается от '+min+' до '+max);return n};
+const w=number(raw.w,'ширину',1,206),h=number(raw.h,'высоту',1,293);
+const border=number(raw.border,'поля',0,30),gap=number(raw.gap,'промежуток',0,30);
+const cut=raw.cut;if(cut!=='black'&&cut!=='gap')throw Error('Выберите режим реза');
+const thickness=cut==='black'?number(raw.thickness,'толщину линии',0.01,2):0;
+const rotate=Number(raw.rotate);if(rotate!==0&&rotate!==90)throw Error('Поворот может быть только 0 или 90 градусов');
+const rows=number(raw.rows,'число рядов',0,100),cols=number(raw.cols,'число столбцов',0,100);
+if(!Number.isInteger(rows)||!Number.isInteger(cols)||Boolean(rows)!==Boolean(cols))throw Error('Укажите оба значения сетки либо оставьте оба равными 0 (автоматически)');
+const fitCols=cols||Math.floor((PAGE[0]-2*border+gap)/(w+gap));
+const fitRows=rows||Math.floor((PAGE[1]-2*border+gap)/(h+gap));
+if(fitCols<1||fitRows<1)throw Error('Наклейка с выбранными полями не помещается на А4');
+const gridW=fitCols*w+(fitCols-1)*gap,gridH=fitRows*h+(fitRows-1)*gap;
+if(gridW+2*border>PAGE[0]+1e-8||gridH+2*border>PAGE[1]+1e-8)throw Error('Сетка не помещается на А4 с заданными полями');
+if(fitRows*fitCols>500)throw Error('Слишком много наклеек на листе (максимум 500). Увеличьте размер или промежуток');
+return {id:String(raw.id||''),name:String(raw.name||'').trim().slice(0,70),w,h,rows,cols,border,gap,cut,thickness,rotate,fitRows,fitCols};
+}
+function customLabel(c){return (c.name?c.name+' · ':'')+c.w+'×'+c.h+' мм — '+(c.cut==='black'?'чёрная линия':'без линий, белый промежуток');}
+function customTuple(c){return [customLabel(c),c.w,c.h,c.rows,c.cols,c.border,c.gap,c.cut==='black'?'black':undefined,c.cut==='black'?c.thickness:undefined,c.rotate];}
+function reloadCustomModes(){
+modes.splice(ORIGINAL_MODE_COUNT);
+for(const c of customModes)modes.push(customTuple(c));
+for(const k of Object.keys(cutOverrides))if(Number(k)>=ORIGINAL_MODE_COUNT)delete cutOverrides[k];
+}
+function customModeSelected(){
+const i=Number($('stickerFormat').value);return i>=ORIGINAL_MODE_COUNT?customModes[i-ORIGINAL_MODE_COUNT]||null:null;
+}
+function populateStickerModes(selected=0){
+reloadCustomModes();
+const select=$('stickerFormat');if(!select)return;
+select.replaceChildren();
+const base=document.createElement('optgroup');base.label='Стандартные режимы';
+const own=document.createElement('optgroup');own.label='Мои режимы';
+modes.forEach((m,i)=>{const o=document.createElement('option');o.value=String(i);o.textContent=(i>=ORIGINAL_MODE_COUNT?'★ ':'')+m[0];(i<ORIGINAL_MODE_COUNT?base:own).append(o);});
+select.append(base);if(customModes.length)select.append(own);
+select.value=String(Math.max(0,Math.min(modes.length-1,selected)));
+stickerChanged();
+}
+function loadCustomModes(){
+try{
+const saved=JSON.parse(localStorage.getItem(CUSTOM_STORE_KEY)||'[]');
+if(Array.isArray(saved)){for(const entry of saved.slice(0,100)){try{
+const value=validateCustom(entry);
+if(value.id&&!customModes.some(x=>x.id===value.id))customModes.push(value);
+}catch(e){console.warn('Пропущен некорректный режим наклеек:',e.message);}}}
+}catch(e){console.warn('Не удалось прочитать свои режимы:',e)}
+}
+function stickerCustomFormRead(){
+return validateCustom({
+id:editingCustomId||'',
+name:$('stickerCustomName').value,
+w:$('stickerCustomW').value,
+h:$('stickerCustomH').value,
+cut:$('stickerCustomCut').value,
+gap:$('stickerCustomGap').value,
+border:$('stickerCustomBorder').value,
+thickness:$('stickerCustomThickness').value,
+rows:$('stickerCustomRows').value,
+cols:$('stickerCustomCols').value,
+rotate:$('stickerCustomRotate').value
+});
+}
+window.stickerCustomPreview=()=>{
+const out=$('stickerCustomPreview');if(!out)return;
+try{
+const c=stickerCustomFormRead();
+out.textContent='Предпросмотр: '+c.fitRows+' рядов × '+c.fitCols+' столбцов = '+(c.fitRows*c.fitCols)+' наклеек на А4. '+(c.cut==='black'?'Чёрные линии '+c.thickness+' мм.':'Без линий; белый промежуток '+c.gap+' мм.');
+out.style.color='';
+}catch(e){out.textContent='Проверка: '+e.message;out.style.color='#e8a08e';}
+};
+window.stickerCustomCutChanged=()=>{
+const black=$('stickerCustomCut').value==='black';
+$('stickerCustomThicknessWrap').hidden=!black;
+const gap=$('stickerCustomGap');
+if(black&&gap.value==='2')gap.value='0';
+else if(!black&&gap.value==='0')gap.value='2';
+stickerCustomPreview();
+};
+function stickerCustomButtons(){
+const own=!!customModeSelected();
+$('stickerEditCustom').hidden=!own;
+$('stickerDeleteCustom').hidden=!own;
+}
+window.stickerEditCustomMode=()=>{
+const c=customModeSelected();if(!c)return;
+editingCustomId=c.id;
+for(const [field,value] of [['Name',c.name],['W',c.w],['H',c.h],['Cut',c.cut],['Gap',c.gap],['Border',c.border],['Thickness',c.thickness||0.12],['Rotate',c.rotate],['Rows',c.rows],['Cols',c.cols]]){
+$('stickerCustom'+field).value=String(value);
+}
+$('stickerCustomEditor').open=true;
+$('stickerCustomThicknessWrap').hidden=c.cut!=='black';
+$('stickerCustomMessage').textContent='Редактирование режима: '+customLabel(c)+'. После сохранения он обновится в списке.';
+stickerCustomPreview();
+};
+window.stickerSaveCustom=()=>{
+if(busy)return;
+try{
+const c=stickerCustomFormRead();
+if(editingCustomId){
+const idx=customModes.findIndex(x=>x.id===editingCustomId);
+if(idx<0)throw Error('Режим для редактирования не найден');
+customModes[idx]=c;
+}else{
+if(customModes.length>=100)throw Error('Можно создать не более 100 своих режимов');
+c.id=crypto.randomUUID();
+customModes.push(c);
+}
+localStorage.setItem(CUSTOM_STORE_KEY,JSON.stringify(customModes.map(({fitRows,fitCols,...rest})=>rest)));
+const index=customModes.findIndex(x=>x.id===c.id);
+editingCustomId=null;
+populateStickerModes(ORIGINAL_MODE_COUNT+index);
+$('stickerCustomMessage').textContent='✓ Режим сохранён: '+customLabel(c)+'. Его можно выбрать в списке сверху.';
+}catch(e){$('stickerCustomMessage').textContent='Ошибка сохранения: '+e.message;}
+};
+window.stickerDeleteCustomMode=()=>{
+if(busy)return;
+const current=customModeSelected();if(!current)return;
+if(!confirm('Удалить собственный режим «'+customLabel(current)+'»? Стандартные режимы не затрагиваются.'))return;
+customModes=customModes.filter(x=>x.id!==current.id);
+try{localStorage.setItem(CUSTOM_STORE_KEY,JSON.stringify(customModes.map(({fitRows,fitCols,...rest})=>rest)));}catch(e){$('stickerCustomMessage').textContent='Ошибка удаления: '+e.message;return;}
+editingCustomId=null;
+populateStickerModes(0);
+$('stickerCustomMessage').textContent='Режим удалён. Все стандартные режимы сохранены.';
+};
+
 function cfg(){
-const m=modes[Number($('stickerFormat').value)||0];
+const index=Number($('stickerFormat').value)||0,m=modes[index];
 const [title,w,h,rr,cc,min,spacing,line,thickness,rotate]=m;
 let rows=rr,cols=cc;
-if(!rows){cols=Math.floor((PAGE[0]-2*min)/(w+spacing));rows=Math.floor((PAGE[1]-2*min)/(h+spacing));}
+if(!rows){cols=Math.floor((PAGE[0]-2*min+(index>=ORIGINAL_MODE_COUNT?spacing:0))/(w+spacing));rows=Math.floor((PAGE[1]-2*min+(index>=ORIGINAL_MODE_COUNT?spacing:0))/(h+spacing));}
 const tw=cols*w+(cols-1)*spacing,th=rows*h+(rows-1)*spacing;
 const border=Math.max(min,Math.min((PAGE[0]-tw)/2,(PAGE[1]-th)/2));
-const override=cutOverrides[Number($('stickerFormat').value)||0];return {title,w,h,rows,cols,border,spacing,line:override?.line??line,thickness:override?.thickness??thickness,rotate,tw,th,second:line==='second',multiple:line==='multiple'};
+const override=cutOverrides[index],custom=index>=ORIGINAL_MODE_COUNT;return {title,w,h,rows,cols,border,spacing,line:override?.line??line,thickness:override?.thickness??thickness,rotate,tw,th,custom,borderX:custom?(PAGE[0]-tw)/2:border,borderY:custom?(PAGE[1]-th)/2:border,second:line==='second',multiple:line==='multiple'};
 }
-function info(c){return c.rows+' × '+c.cols+' = '+(c.rows*c.cols)+' наклеек на листе · '+c.w+'×'+c.h+' мм';}
+function info(c){return c.rows+' × '+c.cols+' = '+(c.rows*c.cols)+' наклеек на листе · '+c.w+'×'+c.h+' мм'+(c.custom?' · '+(c.line==='black'?'чёрная линия '+c.thickness+' мм':'белый промежуток '+c.spacing+' мм'):'');}
 window.stickerChanged=()=>{
 const c=cfg();$('stickerModeInfo').textContent=info(c);if(!$('stickerMixed').checked){$('stickerManual').hidden=true;$('stickerManual').open=false;}$('stickerSecondWrap').hidden=$('stickerMixed').checked||!c.second;
 $('stickerFiles').multiple=c.multiple||$('stickerMixed').checked;
-$('stickerFilesInfo').textContent=$('stickerMixed').checked?'Загрузите изображения и задайте количество каждого.':(c.multiple?'Можно загрузить несколько разных изображений.':'Выберите одно изображение.');stickerLineUi();
+$('stickerFilesInfo').textContent=$('stickerMixed').checked?'Загрузите изображения и задайте количество каждого.':(c.multiple?'Можно загрузить несколько разных изображений.':'Выберите одно изображение.');stickerLineUi();stickerCustomButtons();
 };
 function stickerLineUi(){
 const c=cfg(),hasLines=!!c.thickness,controls=$('stickerLineControls'),unlock=$('stickerUnlock');
@@ -95,7 +224,7 @@ window.stickerClear=()=>{clearResults();stickerClearThumbs();mixedCounts=[];$('s
 function loadImage(file){return new Promise((resolve,reject)=>{const url=URL.createObjectURL(file),im=new Image();im.onload=()=>{URL.revokeObjectURL(url);resolve(im)};im.onerror=()=>{URL.revokeObjectURL(url);reject(Error('Не удалось открыть '+file.name))};im.src=url;});}
 function canvasPage(){const c=document.createElement('canvas');c.width=px(PAGE[0]);c.height=px(PAGE[1]);const x=c.getContext('2d',{alpha:false});x.fillStyle='white';x.fillRect(0,0,c.width,c.height);x.imageSmoothingEnabled=true;x.imageSmoothingQuality='high';return [c,x];}
 function paste(x,im,c,row,col){
-const iw=px(c.w),ih=px(c.h),gap=px(c.spacing),border=px(c.border),left=border+col*(iw+gap),top=border+row*(ih+gap);
+const iw=px(c.w),ih=px(c.h),gap=px(c.spacing),borderX=px(c.borderX??c.border),borderY=px(c.borderY??c.border),left=borderX+col*(iw+gap),top=borderY+row*(ih+gap);
 if(c.rotate){x.save();x.translate(left+iw/2,top+ih/2);x.rotate(c.rotate*Math.PI/180);x.drawImage(im,-ih/2,-iw/2,ih,iw);x.restore();}
 else x.drawImage(im,left,top,iw,ih);
 }
@@ -104,6 +233,10 @@ if(!c.thickness)return;
 const iw=px(c.w),ih=px(c.h),gap=px(c.spacing),b=px(c.border);
 const thick=Math.max(1,Math.round(c.thickness*MM));
 x.fillStyle=c.line;
+if(c.custom){const x0=px(c.borderX),y0=px(c.borderY),gridW=c.cols*iw+(c.cols-1)*gap,gridH=c.rows*ih+(c.rows-1)*gap;
+for(let col=0;col<=c.cols;col++)x.fillRect(x0+col*(iw+gap),y0,thick,gridH);
+for(let row=0;row<=c.rows;row++)x.fillRect(x0,y0+row*(ih+gap),gridW,thick);
+return;}
 for(let col=0;col<=c.cols;col++){const xx=b+col*(iw+gap);x.fillRect(xx,b,thick,canvas.height-2*b);}
 for(let row=0;row<=c.rows;row++){const yy=b+row*(ih+gap);x.fillRect(b,yy,canvas.width-2*b,thick);}
 }
@@ -208,5 +341,5 @@ if(!manualState||busy)return;
 manualState.slots=manualState.original.slice();selectedSlot=null;renderManual();
 updateManualPages(Array.from({length:manualState.pages},(_,i)=>i)).catch(e=>{$('stickerStatus').textContent=e.message;});
 };
-const select=$('stickerFormat');if(select){modes.forEach((m,i)=>{const o=document.createElement('option');o.value=i;o.textContent=m[0];select.append(o)});stickerChanged();}
+const select=$('stickerFormat');if(select){loadCustomModes();populateStickerModes(0);stickerCustomPreview();}
 })();
