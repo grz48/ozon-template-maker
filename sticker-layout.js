@@ -31,7 +31,7 @@ const override=cutOverrides[Number($('stickerFormat').value)||0];return {title,w
 }
 function info(c){return c.rows+' × '+c.cols+' = '+(c.rows*c.cols)+' наклеек на листе · '+c.w+'×'+c.h+' мм';}
 window.stickerChanged=()=>{
-const c=cfg();$('stickerModeInfo').textContent=info(c);$('stickerSecondWrap').hidden=$('stickerMixed').checked||!c.second;
+const c=cfg();$('stickerModeInfo').textContent=info(c);if(!$('stickerMixed').checked){$('stickerManual').hidden=true;$('stickerManual').open=false;}$('stickerSecondWrap').hidden=$('stickerMixed').checked||!c.second;
 $('stickerFiles').multiple=c.multiple||$('stickerMixed').checked;
 $('stickerFilesInfo').textContent=$('stickerMixed').checked?'Загрузите изображения и задайте количество каждого.':(c.multiple?'Можно загрузить несколько разных изображений.':'Выберите одно изображение.');stickerLineUi();
 };
@@ -65,6 +65,7 @@ $('stickerFiles').multiple=mixed||cfg().multiple;
 $('stickerSecondWrap').hidden=mixed||!cfg().second;
 if(!mixed&&$('stickerFiles').files.length>1){$('stickerFiles').value='';}
 stickerFilesChanged();
+if(!mixed){$('stickerManual').hidden=true;$('stickerManual').open=false;}else if(manualState){renderManual();}
 };
 let stickerThumbUrls=[];
 function stickerClearThumbs(){for(const url of stickerThumbUrls)URL.revokeObjectURL(url);stickerThumbUrls=[];$('stickerThumbs').replaceChildren();}
@@ -157,8 +158,9 @@ status.textContent='Готово: '+results.length+' лист(ов). Выбер�
 
 function renderManual(){
 const state=manualState,root=$('stickerManualPages');root.replaceChildren();
-if(!state)return;
-$('stickerManual').hidden=false;
+const enabled=$('stickerMixed').checked;
+$('stickerManual').hidden=!enabled||!state;
+if(!state||!enabled)return;
 for(let p=0;p<state.pages;p++){
 const wrap=document.createElement('div');wrap.style='width:min(100%,360px)';
 const heading=document.createElement('p');heading.textContent='Лист '+(p+1);wrap.append(heading);
