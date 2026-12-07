@@ -249,7 +249,12 @@ function ptWorkflowReset(){ptWorkflow={active:-1,done:new Set(),error:'',upload:
 function ptWorkflowStep(name){let i=ptBatchSteps.indexOf(name);if(i<0)return;if(ptWorkflow.active>=0&&ptWorkflow.active<i)ptWorkflow.done.add(ptWorkflow.active);ptWorkflow.active=i;ptWorkflow.error='';ptBatchVisualRender();}
 function ptWorkflowFinish(name){let i=ptBatchSteps.indexOf(name);if(i>=0)ptWorkflow.done.add(i);ptBatchVisualRender();}
 function ptWorkflowError(name,message){ptWorkflow.error=String(message);ptBatchVisualRender();}
-function ptWorkflowUpload(plan){if(!plan)return;let all=[...plan.tasks.values()],done=all.filter(x=>x.publicUrl).length,failed=all.filter(x=>x.error&&!x.publicUrl).length;ptWorkflow.upload={done,failed,total:all.length,folder:plan.folder};ptBatchVisualRender();}
+function ptWorkflowUpload(plan){
+if(!plan)return;
+let all=[...plan.tasks.values()],done=all.filter(x=>x.publicUrl).length,failed=all.filter(x=>x.error&&!x.publicUrl).length;
+ptWorkflow.upload={done,failed,total:all.length,folder:plan.folder,items:all.map((x,i)=>({name:(x.slide?.name||'Слайд')+' · '+(x.source?.name||'изображение'),status:x.publicUrl?'Готово':x.state||'Ожидает',error:x.publicUrl?'':x.error||'',attempt:x.attempt||0}))};
+ptBatchVisualRender();
+}
 const ptBatchSteps=['Черновики','Артикулы','Модели и цвета','Изображения','Характеристики','Отправка','Проверка Ozon'];
 function ptBatchProgress(stage,message,current=0,total=0){
 ptBatchStage={stage,message,current,total};
@@ -258,7 +263,9 @@ ptBatchVisualRender();
 function ptBatchVisualRender(){
 const p=$('ptBatchVisual');if(!p)return;
 p.replaceChildren();
-const client=ptClient(),record=JSON.parse(localStorage.getItem('ptBatchImport:'+client)||'null');
+const client=ptClient(),lastRecord=JSON.parse(localStorage.getItem('ptBatchImport:'+client)||'null');
+const sameDrafts=ptBatchDrafts.length>0&&lastRecord?.items?.length===ptBatchDrafts.length&&lastRecord.items.every((x,i)=>String(x.article)===String(ptBatchDrafts[i].article));
+const record=(!ptBatchDrafts.length||sameDrafts)?lastRecord:null;
 const stage=ptBatchStage,flow=ptWorkflow;
 let active=flow.active,done=new Set(flow.done);
 if(stage){active=stage.stage==='checking'?6:5;if(active===6)for(let i=0;i<6;i++)done.add(i);}
@@ -279,6 +286,21 @@ const sub=el('div','Загружено на Яндекс Диск: '+u.done+' / 
 const track=el('div','',box);track.style.cssText='height:9px;border-radius:20px;background:rgba(127,127,150,.2);overflow:hidden';
 const fill=el('div','',track);fill.style.cssText='height:100%;width:'+(u.total?Math.round(u.done/u.total*100):0)+'%;background:#7566e8;transition:width .25s';
 const folder=el('small','Папка: '+u.folder,box);folder.style.cssText='display:block;margin-top:6px;opacity:.65;overflow-wrap:anywhere';
+if(u.items?.length){
+const pending=u.items.filter(t=>t.error||t.status!=='Готово');
+const detail=el('details','',box);detail.style.cssText='margin-top:10px';detail.open=u.failed>0;
+el('summary','Изображения по отдельности · '+u.items.length,detail).style.cursor='pointer';
+const list=el('div','',detail);list.style.cssText='margin:8px 0;max-height:240px;overflow-y:auto';
+for(const item of u.items){
+const row=el('div','',list);row.style.cssText='font-size:12px;padding:7px 0;border-top:1px solid rgba(127,127,150,.18);overflow-wrap:anywhere';
+const h=el('div',(item.error?'⚠ ':item.status==='Готово'?'✓ ':'◷ ')+item.name,row);h.style.fontWeight='600';
+const desc=el('div',item.error?('Ошибка: '+item.error):(item.status+(item.attempt>1?' · попытка '+item.attempt:'')),row);desc.style.cssText='margin-top:3px;opacity:.82;color:'+(item.error?'#ed9d8d':'inherit');
+}
+}
+if(u.failed&&!ptAutoBusy&&!ybBusy&&!ptBatchBusy){
+const retry=el('button','Повторить неудачные загрузки и продолжить',box);retry.style.cssText='margin-top:10px;width:100%;white-space:normal';
+retry.onclick=()=>ptAutoPrepare(true);
+}
 }
 if(i===5&&stage&&stage.total){
 const sub=el('div',stage.message+' · '+stage.current+'/'+stage.total,box);sub.style.cssText='font-size:12px;margin-top:8px';
