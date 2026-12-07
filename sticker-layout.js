@@ -26,7 +26,7 @@ let customModes=[],editingCustomId=null;
 function validateCustom(raw){
 if(!raw||typeof raw!=='object')throw Error('Некорректный режим');
 const number=(v,label,min,max)=>{if(v===null||v===undefined||String(v).trim()==='')throw Error('Укажите '+label);const n=Number(v);if(!Number.isFinite(n)||n<min||n>max)throw Error(label+': допускается от '+min+' до '+max);return n};
-const w=number(raw.w,'ширину',1,206),h=number(raw.h,'высоту',1,293);
+const w=number(raw.w,'ширину',1,210),h=number(raw.h,'высоту',1,297);
 const border=number(raw.border,'поля',0,30),gap=number(raw.gap,'промежуток',0,30);
 const cut=raw.cut;if(cut!=='black'&&cut!=='gap')throw Error('Выберите режим реза');
 const thickness=cut==='black'?number(raw.thickness,'толщину линии',0.01,2):0;
@@ -109,7 +109,7 @@ $('stickerDeleteCustom').hidden=!own;
 }
 window.stickerEditCustomMode=()=>{
 const c=customModeSelected();if(!c)return;
-editingCustomId=c.id;
+editingCustomId=c.id;$('stickerCancelCustom').hidden=false;
 for(const [field,value] of [['Name',c.name],['W',c.w],['H',c.h],['Cut',c.cut],['Gap',c.gap],['Border',c.border],['Thickness',c.thickness||0.12],['Rotate',c.rotate],['Rows',c.rows],['Cols',c.cols]]){
 $('stickerCustom'+field).value=String(value);
 }
@@ -118,6 +118,7 @@ $('stickerCustomThicknessWrap').hidden=c.cut!=='black';
 $('stickerCustomMessage').textContent='Редактирование режима: '+customLabel(c)+'. После сохранения он обновится в списке.';
 stickerCustomPreview();
 };
+window.stickerCancelCustomMode=()=>{editingCustomId=null;$('stickerCancelCustom').hidden=true;$('stickerCustomMessage').textContent='Редактирование отменено. Для добавления нового режима заполните размеры.';};
 window.stickerSaveCustom=()=>{
 if(busy)return;
 try{
@@ -133,7 +134,7 @@ customModes.push(c);
 }
 localStorage.setItem(CUSTOM_STORE_KEY,JSON.stringify(customModes.map(({fitRows,fitCols,...rest})=>rest)));
 const index=customModes.findIndex(x=>x.id===c.id);
-editingCustomId=null;
+editingCustomId=null;$('stickerCancelCustom').hidden=true;
 populateStickerModes(ORIGINAL_MODE_COUNT+index);
 $('stickerCustomMessage').textContent='✓ Режим сохранён: '+customLabel(c)+'. Его можно выбрать в списке сверху.';
 }catch(e){$('stickerCustomMessage').textContent='Ошибка сохранения: '+e.message;}
@@ -144,7 +145,7 @@ const current=customModeSelected();if(!current)return;
 if(!confirm('Удалить собственный режим «'+customLabel(current)+'»? Стандартные режимы не затрагиваются.'))return;
 customModes=customModes.filter(x=>x.id!==current.id);
 try{localStorage.setItem(CUSTOM_STORE_KEY,JSON.stringify(customModes.map(({fitRows,fitCols,...rest})=>rest)));}catch(e){$('stickerCustomMessage').textContent='Ошибка удаления: '+e.message;return;}
-editingCustomId=null;
+editingCustomId=null;$('stickerCancelCustom').hidden=true;
 populateStickerModes(0);
 $('stickerCustomMessage').textContent='Режим удалён. Все стандартные режимы сохранены.';
 };
