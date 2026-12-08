@@ -73,7 +73,7 @@ let ruleUI,ruleClient=null,ruleCats='',thumbUrls=[];
 function addField(parent,label,tag='input',values=[]){const wrap=E('label','',parent);E('span',label,wrap);const x=E(tag,'',wrap);if(tag==='select')for(const [v,t] of values)E('option',t,x).value=v;return x}
 function makeRulesUI(){
  const section=$('fbsSection'),queue=$('fbsQueue').parentElement,orders=$('fbsRows').parentElement;
- const style=E('style','',section);style.textContent='#fbsSection .fbsMetrics>div{background:#8585a009;border-radius:14px;min-width:0}#fbsSection .fbsMetrics strong{font-size:25px}#fbsSection .fbsOrder{border-radius:14px;padding:12px}#fbsSection .fbsHead,#fbsSection .fbsActions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}#fbsSection .fbsHead strong{font-size:16px}#fbsSection .fbsTag{font-size:12px;padding:4px 8px;border:1px solid #8886;border-radius:8px}#fbsSection .fbsTag[data-stage="blocked"]{color:#d28a24}#fbsSection .fbsTag[data-stage="assembly"],#fbsSection .fbsTag[data-stage="packed"]{color:#24a47b}#fbsSection .fbsProduct{display:grid;grid-template-columns:56px minmax(0,1fr);gap:10px;align-items:start}#fbsSection .fbsThumb{width:56px;height:72px;object-fit:contain;border-radius:6px;background:#8882}#fbsSection .fbsTotals{padding:10px 0;font-weight:600;border-top:1px solid #8885}#fbsSection .fbsForm{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}#fbsSection .fbsForm label{display:flex;flex-direction:column;gap:4px;min-width:0}#fbsSection .fbsForm input,#fbsSection .fbsForm select{width:100%;min-width:0;box-sizing:border-box}#fbsSection .fbsWarn{color:#d28a24}#fbsSection .fbsActions button{margin:3px 0;white-space:normal}#fbsSection .fbsLine{overflow-wrap:anywhere}#fbsSection .fbsLine input[type=file]{max-width:100%}';
+ const style=E('style','',section);style.textContent='#fbsSection .fbsMetrics>div{background:#8585a009;border-radius:14px;min-width:0}#fbsSection .fbsMetrics strong{font-size:25px}#fbsSection .fbsOrder{border-radius:14px;padding:12px}#fbsSection .fbsHead,#fbsSection .fbsActions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}#fbsSection .fbsHead strong{font-size:16px}#fbsSection .fbsTag{font-size:12px;padding:4px 8px;border:1px solid #8886;border-radius:8px}#fbsSection .fbsTag[data-stage="blocked"]{color:#d28a24}#fbsSection .fbsTag[data-stage="assembly"],#fbsSection .fbsTag[data-stage="packed"]{color:#24a47b}#fbsSection .fbsProduct{display:grid;grid-template-columns:78px minmax(0,1fr);gap:10px;align-items:start}#fbsSection .fbsThumb{width:78px;height:100px;object-fit:contain;border-radius:6px;background:#8882}#fbsSection .fbsTotals{padding:10px 0;font-weight:600;border-top:1px solid #8885}#fbsSection .fbsForm{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}#fbsSection .fbsForm label{display:flex;flex-direction:column;gap:4px;min-width:0}#fbsSection .fbsForm input,#fbsSection .fbsForm select{width:100%;min-width:0;box-sizing:border-box}#fbsSection .fbsWarn{color:#d28a24}#fbsSection .fbsActions button{margin:3px 0;white-space:normal}#fbsSection .fbsLine{overflow-wrap:anywhere}#fbsSection .fbsLine input[type=file]{max-width:100%}';
  queue.before(orders);
  const panel=E('div','');panel.className='panel';queue.after(panel);
  const details=E('details','',panel);E('summary','Настройки печати по категориям',details);E('p','Укажите реальные размеры, комплектность и бумагу. Неизвестные правила не рассчитываются автоматически.',details);
@@ -106,7 +106,60 @@ function markPacked(c,post){if(!fresh(c))return;const latest=records.find(x=>x.p
 async function downloadOriginal(c,l){try{if(c!==ptClient())return;const blob=await dbRead('images',key(c,l.p.offer_id));if(c!==ptClient())return;if(!blob)throw Error('Оригинал отсутствует');const url=URL.createObjectURL(blob),a=E('a','');a.href=url;a.download=l.m.filename||l.p.offer_id;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)}catch(e){setStatus(e.message)}}
 async function assignCategory(c,l){const cat=prompt('Введите точное название категории (из настроек печати)',l.m.category||'');if(cat===null||!cat.trim()||c!==ptClient())return;try{const db=await openDb();await new Promise((ok,no)=>{const tx=db.transaction('meta','readwrite'),store=tx.objectStore('meta'),r=store.get(key(c,l.p.offer_id));r.onsuccess=()=>{if(!r.result){tx.abort();return}store.put({...r.result,category:cat.trim()})};tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Не удалось изменить категорию'))});await refreshRegistry(c);show()}catch(e){setStatus(e.message)}}
 function attachOriginal(c,l,row){const input=E('input','',row);input.type='file';input.accept='image/*';input.onchange=async()=>{const f=input.files[0];if(!f||c!==ptClient())return;try{const im=await createImageBitmap(f);im.close();const category=prompt('Категория для печати (точное название из настроек)', '');if(category===null||c!==ptClient())return;const db=await openDb();await new Promise((ok,no)=>{const tx=db.transaction(['meta','images'],'readwrite'),k=key(c,l.p.offer_id);tx.objectStore('meta').put({key:k,client:c,article:l.p.offer_id,name:l.p.name,category:category.trim(),filename:f.name,created:Date.now(),size:f.size});tx.objectStore('images').put(f,k);tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error)});await refreshRegistry(c);show()}catch(e){setStatus('Не удалось привязать оригинал: '+e.message)}}}
-function thumb(parent,c,article){const img=E('img','',parent);img.className='fbsThumb';img.alt='Оригинал';img.loading='lazy';dbRead('images',key(c,article)).then(blob=>{if(blob&&img.isConnected&&c===viewClient){const url=URL.createObjectURL(blob);thumbUrls.push(url);img.src=url}}).catch(()=>{})}
+// Ozon card photos are for identification only, never for the print-source registry.
+const photoCache=new Map(),photoPending=new Map();let photoObserver,photoTimer,photoBusy=false;
+const photoId=(c,a)=>JSON.stringify([c,a]);
+function photoEntry(c,a){const v=photoCache.get(photoId(c,a));return v&&v.until>Date.now()?v:null}
+function selectCardPhoto(p){for(const v of [p?.primary_image,p?.images])for(const x of Array.isArray(v)?v:[v]){const u=typeof x==='string'?x:x?.url;if(typeof u==='string'&&/^https:\/\//i.test(u))return u}return ''}
+async function readCardPhotos(call,articles){
+ const d=await call('/v3/product/info/list',{offer_id:articles}),items=d.items??d.result?.items;
+ if(!Array.isArray(items))throw Error('Неизвестный ответ фотографий Ozon');
+ const wanted=new Set(articles),out=new Map();
+ for(const x of items){const a=String(x.offer_id??'');if(wanted.has(a))out.set(a,selectCardPhoto(x))}
+ return out;
+}
+function paintPhoto(img,entry){
+ if(!img.isConnected||img.dataset.fbsClient!==viewClient)return;
+ const url=entry?.url||'',local=img.dataset.localPhoto||'';
+ img.onerror=()=>{img.onerror=null;if(local&&img.getAttribute('src')!==local){img.src=local;img.title='Локальный оригинал · фото Ozon не загрузилось'}else{img.removeAttribute('src');img.alt='Нет фото';img.title='Фото недоступно'}};
+ if(url){if(img.getAttribute('src')!==url){img.src=url}img.alt='Фото товара Ozon';img.title='Фото Ozon · нажмите для увеличения'}
+ else if(local){img.src=local;img.alt='Локальный оригинал';img.title='Локальный оригинал · нажмите для увеличения'}
+ else{img.removeAttribute('src');img.alt=entry?'Нет фото':'Фото…';img.title=entry?.error?'Не удалось получить фото Ozon; повтор при обновлении':'Фото карточки Ozon'}
+}
+function enqueuePhoto(c,a){
+ if(c!==viewClient||c!==ptClient()||photoEntry(c,a)||!$('sellerToken').value.trim())return;
+ photoPending.set(photoId(c,a),{c,a});
+ if(!photoBusy){clearTimeout(photoTimer);photoTimer=setTimeout(flushPhotos,80)}
+}
+async function flushPhotos(){
+ if(photoBusy)return;photoBusy=true;
+ try{
+  while(photoPending.size){
+   const c=viewClient,token=$('sellerToken').value.trim();
+   const batch=[];
+   for(const [k,v] of photoPending){photoPending.delete(k);if(v.c===c&&c===ptClient()&&!photoEntry(c,v.a)&&token)batch.push(v.a);if(batch.length===100)break}
+   if(!batch.length)continue;
+   const call=(path,body)=>{if(c!==ptClient()||c!==viewClient||token!==$('sellerToken').value.trim())throw Error('Магазин изменился');return catalogApi(path,body,{client:c,key:token},AbortSignal.timeout(60000))};
+   async function load(part){try{return await readCardPhotos(call,part)}catch(e){if(/HTTP 404/.test(e.message)&&part.length>1){const mid=Math.floor(part.length/2);return new Map([...await load(part.slice(0,mid)),...await load(part.slice(mid))])}if(/HTTP 404/.test(e.message)&&part.length===1)return new Map();throw e}}
+   let photos,error=false;try{photos=await load(batch)}catch{photos=new Map();error=true}
+   if(c!==viewClient||c!==ptClient()||token!==$('sellerToken').value.trim())continue;
+   for(const a of batch){const url=photos.get(a)||'';photoCache.set(photoId(c,a),{url,error,until:Date.now()+(url?900000:60000)})}
+   const wanted=new Set(batch);
+   for(const img of $('fbsSection').querySelectorAll('img[data-fbs-article]'))if(img.dataset.fbsClient===c&&wanted.has(img.dataset.fbsArticle))paintPhoto(img,photoEntry(c,img.dataset.fbsArticle));
+   if(error){for(const [k,v] of photoPending)if(v.c===c){photoCache.set(k,{url:'',error:true,until:Date.now()+60000});photoPending.delete(k)}break;}
+  }
+ }finally{photoBusy=false;if(photoPending.size){clearTimeout(photoTimer);photoTimer=setTimeout(flushPhotos,1000)}}
+}
+function thumb(parent,c,article,hasLocal=true){
+ const img=E('img','',parent);img.className='fbsThumb';img.alt='Фото…';img.loading='lazy';img.dataset.fbsClient=c;img.dataset.fbsArticle=article;img.style.cursor='pointer';
+ img.onclick=()=>{if(!img.getAttribute('src')||!img.naturalWidth)return;const dlg=$('largePreview'),large=$('largeImage');if(dlg&&large&&!dlg.open){large.src=img.src;dlg.showModal()}};
+ paintPhoto(img,photoEntry(c,article));
+ if(!photoEntry(c,article)){
+  if(typeof IntersectionObserver==='function'){if(!photoObserver)photoObserver=new IntersectionObserver(entries=>{for(const entry of entries)if(entry.isIntersecting){const el=entry.target;photoObserver.unobserve(el);if(el.isConnected)enqueuePhoto(el.dataset.fbsClient,el.dataset.fbsArticle)}},{rootMargin:'250px'});photoObserver.observe(img)}
+  else enqueuePhoto(c,article);
+ }
+ if(hasLocal)dbRead('images',key(c,article)).then(blob=>{if(blob&&img.isConnected&&c===viewClient){const url=URL.createObjectURL(blob);thumbUrls.push(url);img.dataset.localPhoto=url;if(!photoEntry(c,article)?.url||!img.getAttribute('src'))paintPhoto(img,photoEntry(c,article)?.url?null:photoEntry(c,article))}}).catch(()=>{});
+}
 
 /* FBS trial: reuse the existing sticker UI in a disposable frame.
    No changes to the live sticker editor, its settings, or its rendering engine. */
@@ -180,7 +233,7 @@ function addSmallSheetActions(actions,c,group){
 function show(){
  changeClient();if(!ruleUI)makeRulesUI();const p=$('fbsRows'),q=$('fbsQueue'),metrics=$('fbsMetrics'),c=viewClient,packed=readPacked(c),lines=currentLines(c),waiting=lines.filter(x=>x.left>0),ready=waiting.filter(x=>x.ready),missing=waiting.filter(x=>!x.ready),active=records.filter(x=>x.status==='awaiting_packaging');
  const openQueue=new Map([...q.querySelectorAll('details[data-group-key]')].map(x=>[x.dataset.groupKey,x.open]));
- updateRuleCats(c);for(const url of thumbUrls)URL.revokeObjectURL(url);thumbUrls=[];for(const x of [p,q,metrics])x.replaceChildren();
+ updateRuleCats(c);photoObserver?.disconnect();for(const url of thumbUrls)URL.revokeObjectURL(url);thumbUrls=[];for(const x of [p,q,metrics])x.replaceChildren();
  const byPost=new Map();for(const l of lines){const k=l.post.posting_number;if(!byPost.has(k))byPost.set(k,[]);byPost.get(k).push(l)}
  const stages=new Map(records.map(x=>[x.posting_number,stage(x,byPost.get(x.posting_number)||[],packed)]));
  for(const [title,value] of [['Активные FBS',active.length],['Листов к печати',sum(ready,l=>l.plan.sheets)],['К сборке',active.filter(x=>stages.get(x.posting_number)==='assembly').length],['К отгрузке Ozon',records.filter(x=>x.status==='awaiting_deliver').length],['Требуют настройки',active.filter(x=>stages.get(x.posting_number)==='blocked').length],['Собрано локально',active.filter(x=>stages.get(x.posting_number)==='packed').length]]){const e=E('div','',metrics);E('strong',String(value),e);E('small',title,e)}
@@ -191,7 +244,7 @@ function show(){
  const list=byPost.get(x.posting_number)||[],status=stages.get(x.posting_number),d=E('details','',p);d.className='fbsOrder';d.open=filtered.length<=3;const h=E('summary','',d),head=E('span','',h);head.className='fbsHead';E('strong',x.posting_number,head);const badge=E('span',stageLabels[status]||labels[x.status]||x.status,head);badge.className='fbsTag';badge.dataset.stage=status;
  const planned=sum(list.filter(l=>l.left&&l.ready),l=>l.plan.sheets),blocked=list.filter(l=>l.left&&!l.ready).length;E('small',x.products.length+' позиций · '+sum(x.products,v=>v.quantity)+' товаров/комплектов'+(list.length?' · '+planned+' листов осталось'+(blocked?' + '+blocked+' без расчёта':''):''),h);
  E('p','Заказ: '+(x.order_number||'—')+' · Отгрузить: '+time(x.shipment)+(x.warehouse?' · '+x.warehouse:''),d);
- for(const product of x.products){const l=list.find(y=>y.p===product),row=E('div','',d);row.className='fbsLine';const body=E('div','',row);body.className='fbsProduct';if(l?.m)thumb(body,c,product.offer_id);else{const ph=E('div','—',body);ph.className='fbsThumb'}const info=E('div','',body);E('strong',product.name,info);E('small','Артикул '+product.offer_id+' · Заказано: '+product.quantity+' компл./шт.',info);if(!l)continue;
+ for(const product of x.products){const l=list.find(y=>y.p===product),row=E('div','',d);row.className='fbsLine';const body=E('div','',row);body.className='fbsProduct';thumb(body,c,product.offer_id,!!l?.m);const info=E('div','',body);E('strong',product.name,info);E('small','Артикул '+product.offer_id+' · Заказано: '+product.quantity+' компл./шт.',info);if(!l)continue;
  if(l.done)E('small','Отмечено напечатанным: '+l.done+' из '+product.quantity+(states(c)[l.key]?.rule?'':' · отметка прежней версии'),info);
  if(l.plan&&l.m){E('small',l.m.category+' · '+l.r.pack+' шт. в комплекте · '+l.r.perSheet+' на листе',info);E('strong','Осталось: '+l.plan.pieces+' изделий · '+l.plan.sheets+' листов '+l.r.sheet,info);E('small',l.r.paper+' · '+(l.r.orientation==='portrait'?'вертикально':'горизонтально'),info)}
  else if(l.left){const w=E('small','⚠ '+l.problem,info);w.className='fbsWarn'}
