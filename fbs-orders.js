@@ -123,11 +123,11 @@ function stickerScriptUrl(){const script=[...document.scripts].find(s=>s.src&&ne
 function currentSheetGroup(c,g){if(c!==ptClient()||c!==viewClient)return null;const now=productionGroups(currentLines(c)).flatMap(x=>x.products).find(x=>x.key===g.key);return now&&groupSnapshot(now.items)===groupSnapshot(g.items)&&now.items.every(l=>isSmallSheet(l.r))?now:null}
 async function renderSmallSheet(original,cut,scriptUrl){
  const src=$('stickerSection');if(!src)throw Error('Раздел раскладки не найден');
- const frame=E('iframe','',document.body);frame.hidden=true;frame.title='Изолированная раскладка FBS';frame.setAttribute('sandbox','allow-scripts allow-same-origin');
+ const frame=E('iframe','');frame.hidden=true;frame.title='Изолированная раскладка FBS';frame.setAttribute('sandbox','allow-scripts allow-same-origin');
  try{
   const loaded=new Promise((ok,no)=>{const timer=setTimeout(()=>no(Error('Не удалось загрузить модуль раскладки')),20000);frame.onload=()=>{clearTimeout(timer);ok()};frame.onerror=()=>{clearTimeout(timer);no(Error('Ошибка загрузки раскладки'))}});
   const doc=document.implementation.createHTMLDocument('Раскладка FBS');doc.body.append(src.cloneNode(true));const script=doc.createElement('script');script.src=scriptUrl;doc.body.append(script);
-  frame.srcdoc='<!doctype html>'+doc.documentElement.outerHTML;
+  frame.srcdoc='<!doctype html>'+doc.documentElement.outerHTML;document.body.append(frame);
   await loaded;const w=frame.contentWindow,d=frame.contentDocument;if(typeof w.stickerGenerate!=='function')throw Error('Модуль раскладки не запустился');
   const select=d.getElementById('stickerFormat'),label=cut==='white'?'белые линии':'чёрные линии';
   const mode=[...select.options].find(o=>o.textContent==='100×70 мм — поворот 90°, '+label);
@@ -168,7 +168,7 @@ async function prepareSmallSheet(c,g,cut){
   const reused=!!result;if(!result){result=await renderSmallSheet(original,cut,scriptUrl);try{await sheetCacheWrite(cacheKey,{hash,engine:scriptUrl,blob:result})}catch{}}
   if(!currentSheetGroup(c,g))throw Error('Заказы изменились. Подготовьте актуальную партию.');
   sheetPreviewUrl=URL.createObjectURL(result);ui.preview.src=sheetPreviewUrl;ui.preview.hidden=false;ui.message.textContent=(reused?'Готовый лист из кэша. ':'Лист сформирован. ')+'8 наклеек на А4; '+g.sheets+' копий для всей партии. Печать вручную.';
-  ui.download.disabled=false;ui.download.onclick=async()=>{try{if(!fresh(c)||!currentSheetGroup(c,g))throw Error('Обновите заказы и подготовьте актуальную партию.');const current=await dbRead('images',key(c,article));if(!current||await sheetHash(current)!==hash||!currentSheetGroup(c,g)||!sheetPreviewUrl||ui.preview.src!==sheetPreviewUrl)throw Error('Исходник или очередь изменились. Подготовьте лист заново.');const a=E('a','');a.href=sheetPreviewUrl;a.download='FBS_'+article.replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,'_')+'_A4_копий-'+g.sheets+'_'+cut+'.png';a.click()}catch(e){ui.message.textContent=e.message}};
+  ui.download.disabled=false;ui.download.onclick=async()=>{try{if(!fresh(c)||!currentSheetGroup(c,g))throw Error('Обновите заказы и подготовьте актуальную партию.');const url=sheetPreviewUrl,current=await dbRead('images',key(c,article));if(!current||await sheetHash(current)!==hash||!currentSheetGroup(c,g)||!url||url!==sheetPreviewUrl||ui.preview.src!==url)throw Error('Исходник или очередь изменились. Подготовьте лист заново.');const a=E('a','');a.href=url;a.download='FBS_'+article.replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,'_')+'_A4_копий-'+g.sheets+'_'+cut+'.png';a.click()}catch(e){ui.message.textContent=e.message}};
  }catch(e){ui.message.textContent='Ошибка подготовки: '+e.message}finally{sheetTask=null}
 }
 function addSmallSheetActions(actions,c,group){
