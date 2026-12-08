@@ -1200,7 +1200,7 @@ function ptStockOutstanding(r,queue){
   if(!ptStockPositive(p.productId)||p.currentState!=='ok'||p.validation!=='Проверено'||p.barcode!=='Подтверждён')return false;
   const qs=queue.filter(q=>String(q.id)===String(p.productId)&&String(q.article)===String(e.article)&&ptStockPositive(q.stock?.qty));
   // Positive stock already planned / queued must not be reset by this recovery path.
-  return !qs.some(q=>!q.expired&&(q.stock.done||!q.stock.done))&&(!ptStockPositive(e.stock?.qty)||!p.stockQueued);
+  return !qs.some(q=>!q.expired);
  });
 }
 function ptStockRecord(client,task){
@@ -1209,7 +1209,8 @@ function ptStockRecord(client,task){
  return (JSON.parse(localStorage.getItem('ptBatchHistory:'+client)||'[]')).find(x=>String(x.task)===String(task))||null;
 }
 function ptStockReadValue(x){
- const nums=['free_stock','present','reserved','stock','free_to_sell_amount'].filter(k=>x?.[k]!=null&&x[k]!=='').map(k=>Number(x[k]));
+ const actual=['free_stock','present','stock','free_to_sell_amount'];if(!actual.some(k=>x?.[k]!=null&&x[k]!==''))return null;
+ const nums=[...actual,'reserved'].filter(k=>x?.[k]!=null&&x[k]!=='').map(k=>Number(x[k]));
  if(!nums.length||nums.some(v=>!Number.isSafeInteger(v)||v<0))return null;
  // Any positive stock/reserve is a reason not to overwrite an existing product.
  return Math.max(...nums);
