@@ -61,9 +61,94 @@ async function saveSources(client,rows,progress=()=>{}){
  guard();
  // Ask the browser to retain site storage where supported; denial is not a failed save.
  let persistent=false;try{persistent=!!(await navigator.storage?.persisted?.());if(!persistent)persistent=!!(await navigator.storage?.persist?.())}catch{}
- guard();progress(rows.length,rows.length,'Оригиналы сохранены на телефоне: '+rows.length+' / '+rows.length+(persistent?'':' · Не очищайте данные сайта.'));
+ guard();progress(rows.length,rows.length,'Оригиналы сохранены. Проверяем резервную копию…');const backed=typeof fbsBackupAfterSave==='function'&&await fbsBackupAfterSave();guard();progress(rows.length,rows.length,'Оригиналы сохранены: '+rows.length+' / '+rows.length+(backed?' · Резервная копия подтверждена':' · Только браузер: настройте папку копий.'));
 }
 window.fbsSavePrintSources=saveSources;
+// Full local folder backup: immutable image files plus a manifest, no API credentials.
+const backupImageDir='OzonPrintOriginals';
+const backupExt=m=>({'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/bmp':'bmp','image/tiff':'tiff','image/avif':'avif','image/heic':'heic','image/heif':'heif','image/svg+xml':'svg'})[m]||'img';
+function backupEntry(m,blob,sha){
+ if(!m||typeof m.client!=='string'||!m.client||typeof m.article!=='string'||!m.article||m.key!==key(m.client,m.article)||!blob?.size||!blob.type.startsWith('image/')||!/^\w+$/.test(backupExt(blob.type))||!/^[a-f0-9]{64}$/.test(sha))throw Error('Некорректный оригинал: '+(m?.article||''));
+ const {cloudPath,cloudManifest,...safe}=m;
+ return {...safe,size:blob.size,mime:blob.type,sha256:sha,storage:'local',file:sha+'.'+backupExt(blob.type)};
+}
+function validateBackupEntries(entries){
+ if(!Array.isArray(entries))throw Error('В копии нет реестра оригиналов');
+ const seen=new Set();
+ for(const m of entries){
+  if(!m||typeof m.client!=='string'||!m.client||typeof m.article!=='string'||!m.article||m.key!==key(m.client,m.article)||seen.has(m.key)||!Number.isSafeInteger(m.size)||m.size<1||typeof m.mime!=='string'||!m.mime.startsWith('image/')||typeof m.sha256!=='string'||!/^[a-f0-9]{64}$/.test(m.sha256)||m.file!==m.sha256+'.'+backupExt(m.mime)||typeof m.category!=='string'||typeof m.filename!=='string')throw Error('Некорректная запись оригинала в копии');
+  seen.add(m.key);
+ }
+ return entries;
+}
+function assertBackupCoverage(oldEntries,newEntries){
+ const next=new Map(newEntries.map(x=>[x.key,x.sha256]));
+ for(const old of validateBackupEntries(oldEntries))if(next.get(old.key)!==old.sha256)throw Error('В папке уже есть оригинал '+old.article+', отсутствующий или отличающийся в браузере. Сначала восстановите копию или выберите новую папку.');
+}
+async function sourceSnapshot(){
+ const db=await openDb();return new Promise((ok,no)=>{
+  const tx=db.transaction(['meta','images']),m=tx.objectStore('meta').getAll(),keys=tx.objectStore('images').getAllKeys(),b=tx.objectStore('images').getAll();
+  tx.oncomplete=()=>ok({meta:m.result,blobs:new Map(keys.result.map((k,i)=>[k,b.result[i]]))});tx.onabort=tx.onerror=()=>no(tx.error||Error('Не удалось прочитать базу оригиналов'));
+ });
+}
+async function backupFile(dir,name){try{return await (await dir.getFileHandle(name)).getFile()}catch(e){if(e.name==='NotFoundError')return null;throw e}}
+async function backupWriteFile(dir,name,blob){
+ const fh=await dir.getFileHandle(name,{create:true}),w=await fh.createWritable();
+ try{await w.write(blob);await w.close()}catch(e){try{await w.abort()}catch{}throw e}
+}
+const verifiedFolders=new WeakMap();
+async function exportOriginalFolder(root,oldEntries,progress=()=>{}){
+ const snap=await sourceSnapshot(),entries=[],blobs=new Map();
+ for(const m of snap.meta){
+  const blob=snap.blobs.get(m.key);
+  if(!blob)throw Error('Нет локального файла для '+m.article);
+  const sha=m.sha256||await originalHash(blob),entry=backupEntry(m,blob,sha);
+  entries.push(entry);blobs.set(entry.file,blob);
+ }
+ validateBackupEntries(entries);
+ if(oldEntries!==undefined)assertBackupCoverage(oldEntries,entries);
+ const dir=await root.getDirectoryHandle(backupImageDir,{create:true});
+ let verified=verifiedFolders.get(root);if(!verified){verified=new Map();verifiedFolders.set(root,verified)}
+ let n=0;
+ for(const [name,blob] of blobs){
+  const sha=name.split('.')[0];let file=await backupFile(dir,name);
+  if(file){const stamp=file.size+':'+file.lastModified;if(file.size!==blob.size||verified.get(name)!==stamp&&await originalHash(file)!==sha)throw Error('Повреждён существующий файл копии: '+name+'. Выберите новую папку.');verified.set(name,stamp)}
+  else{
+   if(await originalHash(blob)!==sha)throw Error('Локальный оригинал повреждён: '+name);
+   await backupWriteFile(dir,name,blob);file=await backupFile(dir,name);
+   if(!file||file.size!==blob.size||await originalHash(file)!==sha)throw Error('Не подтверждена запись файла '+name);
+   verified.set(name,file.size+':'+file.lastModified);
+  }
+  progress(++n,blobs.size);
+ }
+ return entries;
+}
+async function restoreOriginalFolder(root,entries,progress=()=>{}){
+ validateBackupEntries(entries);const dir=entries.length?await root.getDirectoryHandle(backupImageDir):null;
+ const snap=await sourceSnapshot(),old=new Map(snap.meta.map(m=>[m.key,m])),prepared=[],read=new Map();
+ for(const m of entries){
+  let blob=read.get(m.file);
+  if(!blob){const file=await backupFile(dir,m.file);if(!file||file.size!==m.size||await originalHash(file)!==m.sha256)throw Error('Отсутствует или повреждён оригинал '+m.article);blob=new Blob([file],{type:m.mime});read.set(m.file,blob)}
+  if(blob.size!==m.size||blob.type!==m.mime)throw Error('Несовместимые записи оригинала '+m.article);
+  const prev=snap.blobs.get(m.key);if(prev&&await originalHash(prev)!==m.sha256||old.get(m.key)?.sha256&&old.get(m.key).sha256!==m.sha256)throw Error('Артикул '+m.article+' уже связан с другим оригиналом. Восстановление остановлено.');
+  const {file,...meta}=m;prepared.push({meta,blob,previous:JSON.stringify(old.get(m.key)??null),hadBlob:!!prev});progress(prepared.length,entries.length);
+ }
+ const db=await openDb();
+ await new Promise((ok,no)=>{
+  const tx=db.transaction(['meta','images'],'readwrite'),ms=tx.objectStore('meta'),bs=tx.objectStore('images');let reason;
+  const abort=message=>{reason=Error(message);tx.abort()};
+  for(const p of prepared){
+   const req=ms.get(p.meta.key);
+   req.onsuccess=()=>{if(JSON.stringify(req.result??null)!==p.previous)return abort('Локальная база изменилась во время восстановления');const img=bs.get(p.meta.key);img.onsuccess=()=>{if(!!img.result!==p.hadBlob)return abort('Локальная база изменилась во время восстановления');ms.put(p.meta);if(!p.hadBlob)bs.put(p.blob,p.meta.key)}};
+  }
+  tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(reason||tx.error||Error('Не удалось восстановить оригиналы'));
+ });
+ return prepared.length;
+}
+window.fbsBackupExport=exportOriginalFolder;
+window.fbsBackupRestore=restoreOriginalFolder;
+window.fbsBackupRestored=()=>{lastRun=0;viewClient='';registry=new Map();records=[];if($('fbsSection').classList.contains('active'))window.fbsOpen()};
+
 function loadJSON(k,fallback){try{return JSON.parse(localStorage.getItem(k)||'null')??fallback}catch{return fallback}}
 function states(c){return loadJSON(stateKey(c),{})}
 function lineKey(post,p){return JSON.stringify([post.posting_number,p.offer_id,p.sku])}
@@ -132,26 +217,26 @@ function makeRulesUI(){
  function read(){const r=readRules(viewClient)[categoryKey(category.value)];clear();if(validRule(r))for(const k of ['width','height','pack','perSheet','orientation','sheet','paper'])ruleUI[k].value=String(r[k]);msg.textContent=r?'Сохранённое правило категории':'Нет сохранённого правила'}
  ruleUI.read=read;category.onchange=read;
  preset.onchange=()=>{const v=preset.value;if(!v)return;clear();if(v==='16'){width.value='7';height.value='10';pack.value='16';perSheet.value='8';orientation.value='portrait';paper.value='Самоклеящаяся'}else if(v==='18'){pack.value='18';perSheet.value='9';orientation.value='landscape';paper.value='Самоклеящаяся'}else{width.value=v==='a3'?'29.7':'21';height.value=v==='a3'?'42':'29.7';pack.value=perSheet.value='1';sheet.value=v.toUpperCase();orientation.value='portrait';paper.value=v==='a3'?'Глянцевая':'Самоклеящаяся'}msg.textContent='Пример не сохранён. Проверьте поля, бумагу и формат листа.'};
- B(details,'Сохранить правило',()=>{if(!viewClient||viewClient!==ptClient()||!category.value)return msg.textContent='Выберите магазин и категорию';const r={width:Number(width.value),height:Number(height.value),pack:Number(pack.value),perSheet:Number(perSheet.value),orientation:orientation.value,sheet:sheet.value,paper:paper.value.trim()};if(!validRule(r))return msg.textContent='Заполните все поля корректными значениями';if(r.orientation==='portrait'&&r.width>r.height||r.orientation==='landscape'&&r.width<r.height)return msg.textContent='Ширина и высота не совпадают с ориентацией';if(r.perSheet>1&&r.sheet!=='Другой'){const dims={A3:[29.7,42],A4:[21,29.7],A5:[14.8,21],'10×15':[10,15]}[r.sheet];if(dims&&r.width*r.height*r.perSheet>dims[0]*dims[1]+0.001)return msg.textContent='Изделия по площади не помещаются на выбранном листе'}try{const rules=readRules(viewClient);rules[categoryKey(category.value)]=r;localStorage.setItem(ruleKey(viewClient),JSON.stringify(rules));msg.textContent='Правило сохранено. Раскладка и печатные поля пока не проверяются.';show()}catch(e){msg.textContent='Не удалось сохранить: '+e.message}});
+ B(details,'Сохранить правило',()=>{if(!viewClient||viewClient!==ptClient()||!category.value)return msg.textContent='Выберите магазин и категорию';const r={width:Number(width.value),height:Number(height.value),pack:Number(pack.value),perSheet:Number(perSheet.value),orientation:orientation.value,sheet:sheet.value,paper:paper.value.trim()};if(!validRule(r))return msg.textContent='Заполните все поля корректными значениями';if(r.orientation==='portrait'&&r.width>r.height||r.orientation==='landscape'&&r.width<r.height)return msg.textContent='Ширина и высота не совпадают с ориентацией';if(r.perSheet>1&&r.sheet!=='Другой'){const dims={A3:[29.7,42],A4:[21,29.7],A5:[14.8,21],'10×15':[10,15]}[r.sheet];if(dims&&r.width*r.height*r.perSheet>dims[0]*dims[1]+0.001)return msg.textContent='Изделия по площади не помещаются на выбранном листе'}try{const rules=readRules(viewClient);rules[categoryKey(category.value)]=r;localStorage.setItem(ruleKey(viewClient),JSON.stringify(rules));scheduleAutoBackup();msg.textContent='Правило сохранено. Раскладка и печатные поля пока не проверяются.';show()}catch(e){msg.textContent='Не удалось сохранить: '+e.message}});
  const filter=$('fbsFilter');filter.options[0].textContent='Все активные (ожидают сборки Ozon)';for(const [v,t] of Object.entries(stageLabels))E('option',t,filter).value='local:'+v;
  const h=orders.querySelector('h3');if(h)h.textContent='Заказы и сборка';const qh=queue.querySelector('p');if(qh)qh.textContent='Общая очередь: бумага → артикул → отправления. Сначала ближайшая отгрузка. Листы пока рассчитываются отдельно для каждого отправления; печать ручная.';
 }
 function updateRuleCats(c){const cats=[...new Set([...(Array.isArray(data?.cats)?data.cats:[]),...[...registry.values()].map(m=>m.category)].filter(x=>typeof x==='string'&&x.trim()))].sort((a,b)=>a.localeCompare(b,'ru'));const sig=JSON.stringify(cats);if(c===ruleClient&&sig===ruleCats)return;const prior=c===ruleClient?ruleUI.category.value:'';ruleClient=c;ruleCats=sig;ruleUI.category.replaceChildren();E('option','Выберите категорию',ruleUI.category).value='';for(const x of cats)E('option',x,ruleUI.category).value=x;ruleUI.category.value=cats.includes(prior)?prior:'';ruleUI.read()}
 function openRule(cat){if(cat&&[...ruleUI.category.options].some(x=>x.value===cat)){ruleUI.category.value=cat;ruleUI.read()}ruleUI.details.open=true;ruleUI.details.scrollIntoView({behavior:'smooth',block:'start'})}
-function fresh(c){if(busy||c!==ptClient()||!lastRun||Date.now()-lastRun>120000||!$('sellerToken').value.trim()){setStatus('Сначала обновите заказы.');return false}return true}
+function fresh(c){if(window.backupRestoring||busy||c!==ptClient()||!lastRun||Date.now()-lastRun>120000||!$('sellerToken').value.trim()){setStatus('Сначала обновите заказы.');return false}return true}
 function currentLines(c){const st=states(c);return pendingLines(records,registry,st).map(l=>enrich(l,readRules(c),st))}
-function markPrinted(c,l){if(!fresh(c))return;let latest=currentLines(c).find(x=>x.key===l.key);if(!latest?.ready||!latest.left)return;const answer=prompt('Сколько ПОЛНЫХ заказанных комплектов/товаров напечатано? Один комплект: '+latest.r.pack+' шт. Осталось '+latest.left+' комплектов/товаров.',String(latest.left));if(answer===null||!/^\d+$/.test(answer))return;const n=Number(answer);if(!fresh(c))return;latest=currentLines(c).find(x=>x.key===l.key);if(!latest?.ready||!Number.isSafeInteger(n)||n<1||n>latest.left)return;const st=states(c);st[l.key]={printed:latest.done+n,rule:latest.r,at:Date.now()};try{localStorage.setItem(stateKey(c),JSON.stringify(st));show()}catch(e){setStatus('Не удалось сохранить отметку: '+e.message)}}
+function markPrinted(c,l){if(!fresh(c))return;let latest=currentLines(c).find(x=>x.key===l.key);if(!latest?.ready||!latest.left)return;const answer=prompt('Сколько ПОЛНЫХ заказанных комплектов/товаров напечатано? Один комплект: '+latest.r.pack+' шт. Осталось '+latest.left+' комплектов/товаров.',String(latest.left));if(answer===null||!/^\d+$/.test(answer))return;const n=Number(answer);if(!fresh(c))return;latest=currentLines(c).find(x=>x.key===l.key);if(!latest?.ready||!Number.isSafeInteger(n)||n<1||n>latest.left)return;const st=states(c);st[l.key]={printed:latest.done+n,rule:latest.r,at:Date.now()};try{localStorage.setItem(stateKey(c),JSON.stringify(st));scheduleAutoBackup();show()}catch(e){setStatus('Не удалось сохранить отметку: '+e.message)}}
 function groupSnapshot(items){return JSON.stringify(items.map(l=>[l.key,l.left,l.done,l.p.quantity,l.r.width,l.r.height,l.r.orientation,l.r.pack,l.r.perSheet,l.r.sheet,l.r.paper]).sort((a,b)=>a[0].localeCompare(b[0])))}
 function markGroupPrinted(c,g){
  if(!fresh(c))return;const snap=groupSnapshot(g.items),find=()=>productionGroups(currentLines(c)).flatMap(x=>x.products).find(x=>x.key===g.key);const first=find();if(!first||groupSnapshot(first.items)!==snap){setStatus('Очередь изменилась. Проверьте актуальные задания.');show();return}
  if(!confirm('Подтвердить, что ВСЕ '+g.sheets+' листов ('+g.pieces+' изделий) для '+new Set(g.items.map(l=>l.post.posting_number)).size+' отправлений действительно напечатаны? Это только локальная отметка.'))return;
  if(!fresh(c))return;const latest=find();if(!latest||groupSnapshot(latest.items)!==snap){setStatus('Очередь изменилась. Отметки не сохранены.');show();return}
- try{const st=states(c),at=Date.now();for(const l of latest.items)st[l.key]={printed:l.done+l.left,rule:l.r,at};localStorage.setItem(stateKey(c),JSON.stringify(st));show()}catch(e){setStatus('Не удалось сохранить отметки: '+e.message)}
+ try{const st=states(c),at=Date.now();for(const l of latest.items)st[l.key]={printed:l.done+l.left,rule:l.r,at};localStorage.setItem(stateKey(c),JSON.stringify(st));scheduleAutoBackup();show()}catch(e){setStatus('Не удалось сохранить отметки: '+e.message)}
 }
-function markPacked(c,post){if(!fresh(c))return;const latest=records.find(x=>x.posting_number===post.posting_number);if(!latest||stage(latest,currentLines(c),readPacked(c))!=='assembly')return;if(!confirm('Все позиции отправления '+post.posting_number+' собраны? Это локальная отметка, Ozon не изменяется.'))return;if(!fresh(c))return;const cur=records.find(x=>x.posting_number===post.posting_number);if(!cur||stage(cur,currentLines(c),readPacked(c))!=='assembly')return;try{const st=readPacked(c);st[JSON.stringify([cur.posting_number])]={signature:signature(cur),at:Date.now()};localStorage.setItem(packKey(c),JSON.stringify(st));show()}catch(e){setStatus(e.message)}}
+function markPacked(c,post){if(!fresh(c))return;const latest=records.find(x=>x.posting_number===post.posting_number);if(!latest||stage(latest,currentLines(c),readPacked(c))!=='assembly')return;if(!confirm('Все позиции отправления '+post.posting_number+' собраны? Это локальная отметка, Ozon не изменяется.'))return;if(!fresh(c))return;const cur=records.find(x=>x.posting_number===post.posting_number);if(!cur||stage(cur,currentLines(c),readPacked(c))!=='assembly')return;try{const st=readPacked(c);st[JSON.stringify([cur.posting_number])]={signature:signature(cur),at:Date.now()};localStorage.setItem(packKey(c),JSON.stringify(st));scheduleAutoBackup();show()}catch(e){setStatus(e.message)}}
 async function downloadOriginal(c,l){try{if(c!==ptClient())return;const blob=await dbRead('images',key(c,l.p.offer_id));if(c!==ptClient())return;if(!blob)throw Error('Оригинал отсутствует');const url=URL.createObjectURL(blob),a=E('a','');a.href=url;a.download=l.m.filename||l.p.offer_id;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)}catch(e){setStatus(e.message)}}
-async function assignCategory(c,l){const cat=prompt('Введите точное название категории (из настроек печати)',l.m.category||'');if(cat===null||!cat.trim()||c!==ptClient())return;try{const db=await openDb();await new Promise((ok,no)=>{const tx=db.transaction('meta','readwrite'),store=tx.objectStore('meta'),r=store.get(key(c,l.p.offer_id));r.onsuccess=()=>{if(!r.result){tx.abort();return}store.put({...r.result,category:cat.trim()})};tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Не удалось изменить категорию'))});await refreshRegistry(c);show()}catch(e){setStatus(e.message)}}
-function attachOriginal(c,l,row){const input=E('input','',row);input.type='file';input.accept='image/*';input.onchange=async()=>{const f=input.files[0];if(!f||c!==ptClient())return;try{const im=await createImageBitmap(f);im.close();const category=prompt('Категория для печати (точное название из настроек)', '');if(category===null||c!==ptClient())return;const db=await openDb();await new Promise((ok,no)=>{const tx=db.transaction(['meta','images'],'readwrite'),k=key(c,l.p.offer_id);tx.objectStore('meta').put({key:k,client:c,article:l.p.offer_id,name:l.p.name,category:category.trim(),filename:f.name,created:Date.now(),size:f.size});tx.objectStore('images').put(f,k);tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error)});await refreshRegistry(c);show()}catch(e){setStatus('Не удалось привязать оригинал: '+e.message)}}}
+async function assignCategory(c,l){const cat=prompt('Введите точное название категории (из настроек печати)',l.m.category||'');if(cat===null||!cat.trim()||c!==ptClient())return;try{const db=await openDb();await new Promise((ok,no)=>{const tx=db.transaction('meta','readwrite'),store=tx.objectStore('meta'),r=store.get(key(c,l.p.offer_id));r.onsuccess=()=>{if(!r.result){tx.abort();return}store.put({...r.result,category:cat.trim()})};tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Не удалось изменить категорию'))});scheduleAutoBackup();await refreshRegistry(c);show()}catch(e){setStatus(e.message)}}
+function attachOriginal(c,l,row){const input=E('input','',row);input.type='file';input.accept='image/*';input.onchange=async()=>{const f=input.files[0];if(!f||c!==ptClient())return;try{const im=await createImageBitmap(f);im.close();const category=prompt('Категория для печати (точное название из настроек)', '');if(category===null||c!==ptClient())return;const db=await openDb();await new Promise((ok,no)=>{const tx=db.transaction(['meta','images'],'readwrite'),k=key(c,l.p.offer_id);tx.objectStore('meta').put({key:k,client:c,article:l.p.offer_id,name:l.p.name,category:category.trim(),filename:f.name,created:Date.now(),size:f.size});tx.objectStore('images').put(f,k);tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error)});scheduleAutoBackup();await refreshRegistry(c);show()}catch(e){setStatus('Не удалось привязать оригинал: '+e.message)}}}
 // Ozon card photos are for identification only, never for the print-source registry.
 const photoCache=new Map(),photoPending=new Map();let photoObserver,photoTimer,photoBusy=false;
 const photoId=(c,a)=>JSON.stringify([c,a]);
@@ -270,18 +355,18 @@ function show(){
  $('fbsCount').textContent='Отправлений: '+records.length+' · '+(lastRun?'Последняя сверка: '+time(lastRun):'ещё не загружены');
 }
 async function sync(manual=false){
- if(busy)return;changeClient();const client=ptClient(),token=$('sellerToken').value.trim();if(!client||!token){if(manual)setStatus('Подключите Ozon Seller в настройках.');return}
+ if(busy||window.backupRestoring)return;changeClient();const client=ptClient(),token=$('sellerToken').value.trim();if(!client||!token){if(manual)setStatus('Подключите Ozon Seller в настройках.');return}
  busy=true;$('fbsRefresh').disabled=true;setStatus('Получаем заказы FBS…');
  try{const days=Number($('fbsDays').value),now=Date.now();const result=await fetchOrders((path,body)=>{if(client!==ptClient()||token!==$('sellerToken').value.trim())throw Error('Магазин изменился');return catalogApi(path,body,{client,key:token},AbortSignal.timeout(60000))},now,days);
  if(client!==ptClient()||token!==$('sellerToken').value.trim())throw Error('Магазин изменился');
- records=result.records;lastRun=Date.now();let storageError='';try{localStorage.setItem(cacheKey(client),JSON.stringify({records,at:lastRun}))}catch(e){storageError=' · Не удалось сохранить кэш: '+e.message}
+ const changed=JSON.stringify(records)!==JSON.stringify(result.records);records=result.records;lastRun=Date.now();let storageError='';try{localStorage.setItem(cacheKey(client),JSON.stringify({records,at:lastRun}));if(changed)scheduleAutoBackup()}catch(e){storageError=' · Не удалось сохранить кэш: '+e.message}
  await refreshRegistry(client);setStatus('Обновлено: '+time(lastRun)+(result.excluded?' · Исключено не-FBS / неопределённых: '+result.excluded:'')+storageError);show();
  }catch(e){setStatus('Ошибка получения заказов: '+e.message+' · прежние данные не являются актуальными.');lastRun=0;show()}finally{busy=false;$('fbsRefresh').disabled=false}
 }
 window.fbsOpen=()=>{changeClient();show();refreshRegistry(viewClient).then(show).catch(e=>setStatus('База оригиналов: '+e.message));sync(true)};
 window.fbsRefresh=()=>sync(true);
 $('fbsFilter').onchange=show;$('fbsSearch').oninput=show;$('fbsDays').onchange=()=>sync(true);
-$('fbsAuto').checked=localStorage.getItem('fbsAuto')!=='0';$('fbsAuto').onchange=()=>{localStorage.setItem('fbsAuto',$('fbsAuto').checked?'1':'0');if($('fbsAuto').checked)sync(true)};
+$('fbsAuto').checked=localStorage.getItem('fbsAuto')!=='0';$('fbsAuto').onchange=()=>{localStorage.setItem('fbsAuto',$('fbsAuto').checked?'1':'0');scheduleAutoBackup();if($('fbsAuto').checked)sync(true)};
 setInterval(()=>{if($('fbsAuto').checked&&!document.hidden&&ptClient()&&$('sellerToken').value.trim())sync()},60000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&$('fbsAuto').checked&&$('fbsSection').classList.contains('active'))sync()});
 $('sellerClient').addEventListener('change',()=>{changeClient();show()});
