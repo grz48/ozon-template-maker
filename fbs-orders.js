@@ -333,35 +333,60 @@ function smallGroups(c){return productionGroups(currentLines(c)).flatMap(g=>g.pr
 function smallCurrent(c,g){if(c!==ptClient()||c!==viewClient||window.backupRestoring)return null;const p=smallGroups(c).find(x=>x.key===g.key);return p&&groupSnapshot(p.items)===groupSnapshot(g.items)?p:null}
 function smallScriptUrl(){const script=[...document.scripts].find(s=>s.src&&new URL(s.src).pathname.endsWith('/sticker-layout.js'));if(!script)throw Error('Модуль раскладки не найден');return script.src}
 function smallCacheKey(c,a,cut){return JSON.stringify([c,a,cut])}
+function smallTimed(label,fn,ms=20000){
+ let timer;
+ return Promise.race([Promise.resolve().then(fn),new Promise((ok,no)=>{timer=setTimeout(()=>no(Error(label+': превышено время ожидания. Повторите тест.')),ms)})]).finally(()=>clearTimeout(timer));
+}
 function smallCacheDb(){
- if(!smallDbPromise)smallDbPromise=new Promise((ok,no)=>{const r=indexedDB.open('OzonFbsPreparedSheets',1);r.onupgradeneeded=()=>r.result.createObjectStore('sheets');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);r.onblocked=()=>no(Error('База готовых листов занята'))}).catch(e=>{smallDbPromise=null;throw e});
+ if(!smallDbPromise){
+  const opening=new Promise((ok,no)=>{
+   const r=indexedDB.open('OzonFbsPreparedSheets',1);let ended=false;
+   const finish=(err,db)=>{if(ended){if(db)db.close();return}ended=true;clearTimeout(timer);if(err)no(err);else ok(db)};
+   const timer=setTimeout(()=>finish(Error('Открытие базы готовых листов: превышено время ожидания')),15000);
+   r.onupgradeneeded=()=>{if(!r.result.objectStoreNames.contains('sheets'))r.result.createObjectStore('sheets')};
+   r.onsuccess=()=>{const db=r.result;db.onversionchange=()=>{db.close();smallDbPromise=null};db.onclose=()=>{smallDbPromise=null};finish(null,db)};
+   r.onerror=()=>finish(r.error||Error('Не удалось открыть базу листов'));
+   r.onblocked=()=>finish(Error('База готовых листов занята другой вкладкой'));
+  });
+  smallDbPromise=opening.catch(e=>{smallDbPromise=null;throw e});
+ }
  return smallDbPromise;
 }
-async function smallCacheRead(k){const db=await smallCacheDb();return new Promise((ok,no)=>{const r=db.transaction('sheets').objectStore('sheets').get(k);r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
-async function smallCacheWrite(k,v){const db=await smallCacheDb();return new Promise((ok,no)=>{const tx=db.transaction('sheets','readwrite');tx.objectStore('sheets').put(v,k);tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Не удалось сохранить готовый лист'))})}
+async function smallCacheTransaction(mode,k,v){
+ const db=await smallCacheDb();
+ return new Promise((ok,no)=>{
+  const tx=db.transaction('sheets',mode),store=tx.objectStore('sheets'),req=mode==='readonly'?store.get(k):store.put(v,k);
+  let ended=false;
+  const finish=(err,value)=>{if(ended)return;ended=true;clearTimeout(timer);if(err)no(err);else ok(value)};
+  const timer=setTimeout(()=>{finish(Error((mode==='readonly'?'Чтение':'Запись')+' базы готовых листов: превышено время ожидания'));try{tx.abort()}catch{}},20000);
+  tx.oncomplete=()=>finish(null,req.result);
+  tx.onabort=tx.onerror=()=>finish(tx.error||req.error||Error('Ошибка базы готовых листов'));
+ });
+}
+const smallCacheRead=k=>smallCacheTransaction('readonly',k);
+const smallCacheWrite=(k,v)=>smallCacheTransaction('readwrite',k,v);
 function smallValidCache(v,hash,engine){return !!(v&&hash&&v.hash===hash&&v.engine===engine&&v.blob?.type==='image/png'&&v.blob.size>0&&typeof v.sheetSha==='string'&&/^[a-f0-9]{64}$/.test(v.sheetSha))}
-async function smallRender(source,r,cut,scriptUrl){
- // The existing engine is used in its own document to keep the manual tab untouched.
- const src=$('stickerSection');if(!src)throw Error('Раздел раскладки не найден');
- const frame=E('iframe','');frame.hidden=true;frame.title='Раскладка заказов FBS';frame.setAttribute('sandbox','allow-scripts allow-same-origin');
- let timer,renderTimer;
+async function smallRender(source,r,cut,progress=()=>{}){
+ // Reuse the loaded layout engine directly, with an explicit built-in mode.
+ // No iframe, no manual-tab controls or temporary overrides are touched.
+ if(typeof window.stickerRenderFbs!=='function')throw Error('Механизм раскладки не загрузился');
+ let result=null,callbacks=0,active=true,stage='Формирование листа';
+ const report=msg=>{stage=msg;if(!active)throw Error('Подготовка остановлена');progress(msg)};
  try{
-  const loaded=new Promise((ok,no)=>{timer=setTimeout(()=>no(Error('Модуль раскладки не загрузился')),20000);frame.onload=()=>ok();frame.onerror=()=>no(Error('Ошибка загрузки модуля раскладки'))});
-  const doc=document.implementation.createHTMLDocument('FBS');doc.body.append(src.cloneNode(true));const script=doc.createElement('script');script.src=scriptUrl;doc.body.append(script);
-  frame.srcdoc='<!doctype html>'+doc.documentElement.outerHTML;document.body.append(frame);await loaded;clearTimeout(timer);
-  const win=frame.contentWindow,d=frame.contentDocument,select=d.getElementById('stickerFormat');
-  if(typeof win.stickerRenderFbs!=='function'||typeof win.stickerChanged!=='function'||!select)throw Error('Механизм раскладки недоступен');
-  const label='100×70 мм — поворот 90°, '+(cut==='white'?'белые линии':'чёрные линии');
-  const mode=[...select.options].find(o=>o.textContent===label);if(!mode)throw Error('Стандартный режим 10×7 не найден');
-  select.value=mode.value;d.getElementById('stickerMixed').checked=false;win.stickerChanged();
-  if(!d.getElementById('stickerModeInfo').textContent.includes('4 × 2 = 8'))throw Error('Ожидалось 8 наклеек на А4');
-  let result=null,callbacks=0;
-  const render=win.stickerRenderFbs(new win.File([source],'original',{type:source.type}),r,8,async(b,i)=>{if(++callbacks!==1||i!==1)throw Error('Раскладка вернула лишний лист');result=b});
-  await Promise.race([render,new Promise((ok,no)=>{renderTimer=setTimeout(()=>no(Error('Не удалось сформировать PNG за 90 секунд. Повторите попытку.')),90000)})]);
-  if(callbacks!==1||!result?.size||result.type!=='image/png')throw Error('Не получен печатный лист PNG');
-  const bitmap=await createImageBitmap(result);try{if(bitmap.width!==Math.trunc(210*600/25.4)||bitmap.height!==Math.trunc(297*600/25.4))throw Error('Неверные размеры листа А4')}finally{bitmap.close()}
-  return result;
- }finally{clearTimeout(timer);clearTimeout(renderTimer);frame.remove()}
+  await smallTimed('Формирование PNG',()=>window.stickerRenderFbs(new File([source],'original',{type:source.type}),r,8,async(blob,i)=>{if(!active)throw Error('Подготовка остановлена');if(++callbacks!==1||i!==1)throw Error('Раскладка вернула лишний лист');result=blob},{cut,progress:report}),90000);
+ }catch(e){throw Error(stage+' '+e.message)}finally{active=false}
+ if(callbacks!==1||!result?.size||result.type!=='image/png')throw Error('Не получен печатный лист PNG');
+ progress('Проверяем размеры готового PNG…');
+ await smallCheckPng(result);
+ return result;
+}
+async function smallCheckPng(blob){
+ // Read IHDR instead of decoding a second 35-megapixel bitmap.
+ const header=new Uint8Array(await smallTimed('Чтение заголовка PNG',()=>blob.slice(0,24).arrayBuffer()));
+ const signature=[137,80,78,71,13,10,26,10];
+ if(header.length!==24||signature.some((n,i)=>header[i]!==n)||String.fromCharCode(...header.slice(12,16))!=='IHDR')throw Error('Некорректный PNG');
+ const d=new DataView(header.buffer);
+ if(d.getUint32(16)!==Math.trunc(210*600/25.4)||d.getUint32(20)!==Math.trunc(297*600/25.4))throw Error('Неверные размеры листа А4');
 }
 async function smallReadOriginal(c,article){
  if(!c||c!==ptClient()||window.backupRestoring)throw Error('Магазин изменился или идёт восстановление');
@@ -377,18 +402,21 @@ async function smallGetOriginal(c,g){
  if(!smallCurrent(c,g))throw Error('Очередь изменилась');
  return o;
 }
-async function smallPrepareOriginal(c,o,r,cut,guard){
+async function smallPrepareOriginal(c,o,r,cut,guard,progress=()=>{}){
  if(!smallRule(r)||!['white','black'].includes(cut))throw Error('Некорректное правило 10×7 или цвет линий');
  const {article,source,hash}=o,engine=smallScriptUrl(),k=smallCacheKey(c,article,cut);
  guard();
+ progress('Проверяем базу готовых листов…');
  let saved=await smallCacheRead(k),reused=smallValidCache(saved,hash,engine);
- if(reused&&await originalHash(saved.blob)!==saved.sheetSha)reused=false;
+ if(reused){progress('Проверяем контрольную сумму готового PNG…');if(await smallTimed('Проверка контрольной суммы PNG',()=>originalHash(saved.blob))!==saved.sheetSha)reused=false;}
  if(!reused){
-  const blob=await smallRender(source,r,cut,engine);
+  const blob=await smallRender(source,r,cut,progress);
   guard();
-  saved={hash,engine,blob,sheetSha:await originalHash(blob),at:Date.now()};
-  guard();await smallCacheWrite(k,saved);
-  const check=await smallCacheRead(k);if(!smallValidCache(check,hash,engine)||check.sheetSha!==saved.sheetSha||await originalHash(check.blob)!==saved.sheetSha)throw Error('Не подтверждено сохранение листа');
+  progress('Вычисляем контрольную сумму PNG…');
+  saved={hash,engine,blob,sheetSha:await smallTimed('Контрольная сумма PNG',()=>originalHash(blob)),at:Date.now()};
+  guard();progress('Сохраняем готовый PNG на телефоне…');await smallCacheWrite(k,saved);
+  progress('Проверяем сохранённый PNG…');
+  const check=await smallCacheRead(k);if(!smallValidCache(check,hash,engine)||check.sheetSha!==saved.sheetSha||await smallTimed('Проверка сохранённого PNG',()=>originalHash(check.blob))!==saved.sheetSha)throw Error('Не подтверждено сохранение листа');
   saved=check;
  }
  guard();
@@ -483,11 +511,11 @@ async function smallTestOpen(){
    const r=smallTestRule(c,o.meta),p=smallTestPlan(qty.value,r);const ruleSnapshot=JSON.stringify(r);
    plan.textContent=p.units+' компл. = '+p.pieces+' наклеек = '+p.sheets+' листов А4 (по 8 наклеек).';
    status.textContent='Подготавливаем PNG одного листа А4…';
-   const prepared=await smallPrepareOriginal(c,o,r,color,guard);
+   const prepared=await smallPrepareOriginal(c,o,r,color,guard,msg=>{guard();status.textContent=msg});
    status.textContent='Проверяем сохранённый PNG и исходник…';
-   const now=await smallReadOriginal(c,a);guard();
+   const now=await smallTimed('Повторная проверка оригинала',()=>smallReadOriginal(c,a));guard();
    if(now.hash!==o.hash||JSON.stringify(smallTestRule(c,now.meta))!==ruleSnapshot)throw Error('Исходник или правило изменились. Повторите тест.');
-   const bm=await createImageBitmap(prepared.saved.blob);try{if(bm.width!==Math.trunc(210*600/25.4)||bm.height!==Math.trunc(297*600/25.4))throw Error('Неверные размеры листа А4')}finally{bm.close()}
+   await smallCheckPng(prepared.saved.blob);
    guard();url=URL.createObjectURL(prepared.saved.blob);preview.src=url;preview.hidden=false;
    last={a,hash:o.hash,ruleSnapshot,color,p,blob:prepared.saved.blob};
    status.textContent='✓ Тест пройден: оригинал найден, правило верно, PNG сохранён и проверен'+(prepared.reused?' (использован готовый лист).':'.');
