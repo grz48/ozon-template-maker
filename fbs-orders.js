@@ -160,6 +160,37 @@ function thumb(parent,c,article,hasLocal=true){
  }
  if(hasLocal)dbRead('images',key(c,article)).then(blob=>{if(blob&&img.isConnected&&c===viewClient){const url=URL.createObjectURL(blob);thumbUrls.push(url);img.dataset.localPhoto=url;if(!photoEntry(c,article)?.url||!img.getAttribute('src'))paintPhoto(img,photoEntry(c,article)?.url?null:photoEntry(c,article))}}).catch(()=>{});
 }
+
+function layoutButton(parent,c,items,repeat=false){
+ const button=B(parent,repeat?'Повторить раскладку':'Сформировать раскладку',async()=>{
+  if(button.disabled)return;button.disabled=true;
+  const dlg=E('dialog','',document.body);dlg.style='width:min(92vw,720px);max-height:85vh;overflow:auto;background:#20232e;color:#eef0fa;border:1px solid #555;border-radius:12px;padding:16px';
+  const urls=[];let stopped=false;
+  B(dlg,'Закрыть',()=>dlg.close());const status=E('p','Подготовка оригиналов…',dlg);
+  dlg.addEventListener('close',()=>{stopped=true;for(const u of urls)URL.revokeObjectURL(u);dlg.remove();button.disabled=false},{once:true});
+  dlg.showModal();
+  try{
+   if(typeof window.stickerRenderFbs!=='function')throw Error('Обновите страницу для загрузки механизма раскладки');
+   let n=0;
+   for(const l of items){
+    if(stopped||c!==ptClient())break;
+    const source=await dbRead('images',key(c,l.p.offer_id));
+    if(!source)throw Error('Нет оригинала: '+l.p.offer_id);
+    const count=(repeat?l.p.quantity:l.left)*l.r.pack;
+    await window.stickerRenderFbs(source,l.r,count,async(b,i)=>{
+     if(stopped||c!==ptClient())throw Error('Раскладка остановлена');
+     const url=URL.createObjectURL(b);urls.push(url);n++;
+     const box=E('div','',dlg);E('p',l.p.offer_id+' · лист '+i+' · '+l.r.sheet+' · '+l.r.paper,box);
+     const im=E('img','',box);im.src=url;im.style='width:100%;max-height:420px;object-fit:contain;background:white';
+     const a=E('a','Сохранить PNG',box);a.href=url;a.download=l.p.offer_id+'_'+l.post.posting_number+'_'+i+'.png';a.style='display:block;padding:12px;color:#b8afff';
+     status.textContent='Подготовлено листов: '+n;
+    });
+   }
+   if(!stopped)status.textContent='Готово: '+n+' листов. Статусы печати не изменены.';
+  }catch(e){if(!stopped)status.textContent='Ошибка: '+e.message+' · готовые листы ниже, если есть.'}
+ });
+}
+
 function show(){
  changeClient();if(!ruleUI)makeRulesUI();const p=$('fbsRows'),q=$('fbsQueue'),metrics=$('fbsMetrics'),c=viewClient,packed=readPacked(c),lines=currentLines(c),waiting=lines.filter(x=>x.left>0),ready=waiting.filter(x=>x.ready),missing=waiting.filter(x=>!x.ready),active=records.filter(x=>x.status==='awaiting_packaging');
  const openQueue=new Map([...q.querySelectorAll('details[data-group-key]')].map(x=>[x.dataset.groupKey,x.open]));
@@ -178,7 +209,7 @@ function show(){
  if(l.done)E('small','Отмечено напечатанным: '+l.done+' из '+product.quantity+(states(c)[l.key]?.rule?'':' · отметка прежней версии'),info);
  if(l.plan&&l.m){E('small',l.m.category+' · '+l.r.pack+' шт. в комплекте · '+l.r.perSheet+' на листе',info);E('strong','Осталось: '+l.plan.pieces+' изделий · '+l.plan.sheets+' листов '+l.r.sheet,info);E('small',l.r.paper+' · '+(l.r.orientation==='portrait'?'вертикально':'горизонтально'),info)}
  else if(l.left){const w=E('small','⚠ '+l.problem,info);w.className='fbsWarn'}
- const actions=E('div','',row);actions.className='fbsActions';if(l.m){B(actions,'Оригинал',()=>downloadOriginal(c,l));if(l.left&&!l.ready){B(actions,'Правила печати',()=>openRule(l.m.category));B(actions,'Назначить категорию',()=>assignCategory(c,l))}if(l.left&&l.ready)B(actions,'Отметить напечатанным',()=>markPrinted(c,l))}else if(l.left)attachOriginal(c,l,actions);
+ const actions=E('div','',row);actions.className='fbsActions';if(l.m){B(actions,'Оригинал',()=>downloadOriginal(c,l));if(l.ready)layoutButton(actions,c,[l],!l.left);if(l.left&&!l.ready){B(actions,'Правила печати',()=>openRule(l.m.category));B(actions,'Назначить категорию',()=>assignCategory(c,l))}if(l.left&&l.ready)B(actions,'Отметить напечатанным',()=>markPrinted(c,l))}else if(l.left)attachOriginal(c,l,actions);
  }
  if(list.length){const total=E('div','Листов осталось: '+planned+(blocked?' · '+blocked+' позиций требуют настройки':''),d);total.className='fbsTotals';if(status==='assembly')B(d,'Отметить собранным',()=>markPacked(c,x));if(status==='packed')E('small','Локальная отметка. Статус Ozon меняется отдельно.',d)}
  }
@@ -186,7 +217,7 @@ function show(){
  const groups=productionGroups(ready);
  for(const g of groups){const d=E('details','',q);d.className='fbsOrder';d.dataset.groupKey=g.key;d.open=openQueue.get(g.key)??(groups.length===1);E('summary',g.sheet+' · '+g.paper+' · '+g.sheets+' листов',d);E('small',g.postings+' отправлений · '+g.products.length+' заданий по артикулам · '+g.pieces+' изделий',d);
  for(const group of g.products){const first=group.items[0],row=E('div','',d);row.className='fbsLine';const body=E('div','',row);body.className='fbsProduct';thumb(body,c,first.p.offer_id);const info=E('div','',body);E('strong',first.p.name,info);E('small','Артикул '+first.p.offer_id+' · '+group.units+' компл./шт. · '+group.pieces+' изделий',info);E('strong',group.sheets+' листов '+g.sheet,info);if(Number.isFinite(group.deadline))E('small','Ближайшая отгрузка: '+time(group.deadline),info);
- const actions=E('div','',row);actions.className='fbsActions';B(actions,'Оригинал',()=>downloadOriginal(c,first));B(actions,'Отметить всю партию напечатанной',()=>markGroupPrinted(c,group));
+ const actions=E('div','',row);actions.className='fbsActions';B(actions,'Оригинал',()=>downloadOriginal(c,first));layoutButton(actions,c,group.items);B(actions,'Отметить всю партию напечатанной',()=>markGroupPrinted(c,group));
  const sub=E('details','',row);sub.dataset.groupKey='product:'+group.key;sub.open=openQueue.get(sub.dataset.groupKey)??false;E('summary','Распределение: '+new Set(group.items.map(l=>l.post.posting_number)).size+' отправлений',sub);for(const l of group.items){const part=E('div','',sub);part.className='fbsLine';E('strong',l.post.posting_number,part);E('small',l.left+' компл./шт. · '+l.plan.pieces+' изделий · '+l.plan.sheets+' листов · отгрузить '+time(l.post.shipment),part);B(part,'Отметить по отправлению',()=>markPrinted(c,l))}}
  }
  if(missing.length){const d=E('details','',q);d.className='fbsOrder';E('summary','Требуют настройки: '+missing.length+' позиций (не входят в число листов)',d);for(const l of missing){const row=E('div','',d);row.className='fbsLine';E('strong',l.p.name,row);E('small',l.post.posting_number+' · '+l.left+' компл./шт. · '+l.problem,row);if(l.m){B(row,'Правила печати',()=>openRule(l.m.category));B(row,'Назначить категорию',()=>assignCategory(c,l))}else attachOriginal(c,l,row)}}
