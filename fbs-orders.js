@@ -649,8 +649,8 @@ async function smallMultiOpen(){
   entries=eligible.slice(0,100);
   count.textContent='Оригиналы 10×7 с настроенными правилами: '+eligible.length+' из '+all.length+'.'+(eligible.length>100?' Остальные можно ввести по артикулу.':'');
   addRow(entries[0]?.article||'',3);addRow(entries[1]?.article||'',2);status.textContent='Проверьте выбранные позиции или измените количество.';
- }catch(e){count.textContent=e.message;addRow('',3);addRow('',2)}
- finally{loading=false;lock(false)}
+ }catch(e){if(dlg.open&&smallTestDialog===dlg){count.textContent=e.message;addRow('',3);addRow('',2)}}
+ finally{loading=false;if(dlg.open&&smallTestDialog===dlg)lock(false)}
 }
 
 function ensureSmallPanel(){
