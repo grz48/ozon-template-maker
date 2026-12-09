@@ -344,7 +344,7 @@ async function smallRender(source,r,cut,scriptUrl){
  // The existing engine is used in its own document to keep the manual tab untouched.
  const src=$('stickerSection');if(!src)throw Error('Раздел раскладки не найден');
  const frame=E('iframe','');frame.hidden=true;frame.title='Раскладка заказов FBS';frame.setAttribute('sandbox','allow-scripts allow-same-origin');
- let timer;
+ let timer,renderTimer;
  try{
   const loaded=new Promise((ok,no)=>{timer=setTimeout(()=>no(Error('Модуль раскладки не загрузился')),20000);frame.onload=()=>ok();frame.onerror=()=>no(Error('Ошибка загрузки модуля раскладки'))});
   const doc=document.implementation.createHTMLDocument('FBS');doc.body.append(src.cloneNode(true));const script=doc.createElement('script');script.src=scriptUrl;doc.body.append(script);
@@ -356,11 +356,12 @@ async function smallRender(source,r,cut,scriptUrl){
   select.value=mode.value;d.getElementById('stickerMixed').checked=false;win.stickerChanged();
   if(!d.getElementById('stickerModeInfo').textContent.includes('4 × 2 = 8'))throw Error('Ожидалось 8 наклеек на А4');
   let result=null,callbacks=0;
-  await win.stickerRenderFbs(new win.File([source],'original',{type:source.type}),r,8,async(b,i)=>{if(++callbacks!==1||i!==1)throw Error('Раскладка вернула лишний лист');result=b});
+  const render=win.stickerRenderFbs(new win.File([source],'original',{type:source.type}),r,8,async(b,i)=>{if(++callbacks!==1||i!==1)throw Error('Раскладка вернула лишний лист');result=b});
+  await Promise.race([render,new Promise((ok,no)=>{renderTimer=setTimeout(()=>no(Error('Не удалось сформировать PNG за 90 секунд. Повторите попытку.')),90000)})]);
   if(callbacks!==1||!result?.size||result.type!=='image/png')throw Error('Не получен печатный лист PNG');
   const bitmap=await createImageBitmap(result);try{if(bitmap.width!==Math.trunc(210*600/25.4)||bitmap.height!==Math.trunc(297*600/25.4))throw Error('Неверные размеры листа А4')}finally{bitmap.close()}
   return result;
- }finally{clearTimeout(timer);frame.remove()}
+ }finally{clearTimeout(timer);clearTimeout(renderTimer);frame.remove()}
 }
 async function smallReadOriginal(c,article){
  if(!c||c!==ptClient()||window.backupRestoring)throw Error('Магазин изменился или идёт восстановление');
@@ -450,43 +451,47 @@ async function smallTestOpen(){
  if(smallTestDialog||smallRun||smallTestBusy)return;
  const c=ptClient();if(!c){smallSay(viewClient,'Выберите магазин в настройках.');return}
  if(window.backupRestoring){smallSay(viewClient,'Идёт восстановление резервной копии.');return}
- const dlg=E('dialog','',document.body);smallTestDialog=dlg;dlg.style='width:min(92vw,720px);max-height:88dvh;overflow:auto;background:#20232e;color:#eef0fa;border:1px solid #555;border-radius:12px;padding:16px';
+ const dlg=E('dialog','',document.body);smallTestDialog=dlg;dlg.style='box-sizing:border-box;width:min(92vw,720px);max-width:92vw;max-height:88dvh;overflow:auto;background:#20232e;color:#eef0fa;border:1px solid #555;border-radius:12px;padding:16px;overflow-wrap:anywhere';
  let url='',last=null;
  const close=B(dlg,'Закрыть',()=>{if(!smallTestBusy)dlg.close()});
  dlg.addEventListener('cancel',e=>{if(smallTestBusy)e.preventDefault()});
  dlg.addEventListener('close',()=>{if(url)URL.revokeObjectURL(url);smallTestDialog=null;dlg.remove();showSmallQueue()},{once:true});
  E('h3','Тестовая раскладка по артикулу · 10×7',dlg);
- E('p','Без настоящего заказа. Проверяем локальный оригинал, правило категории и готовый лист. Тест не создаёт отправлений и не меняет остатки или отметки печати.',dlg);
+ E('p','Проверяем один выбранный артикул без настоящего заказа. Для одинаковых наклеек создаётся один PNG листа А4 на 8 штук, а количество копий рассчитывается отдельно. Тест не меняет остатки или отметки печати.',dlg);
+ const sourceCount=E('p','Загружаем список оригиналов…',dlg);
  const recent=addField(dlg,'Недавние сохранённые оригиналы','select',[['','Выберите товар или введите артикул ниже']]);
  const article=addField(dlg,'Артикул');article.type='text';article.placeholder='Точный артикул из Ozon';
  const qty=addField(dlg,'Количество комплектов');qty.type='number';qty.min='1';qty.max='999';qty.step='1';qty.value='1';
  const cut=addField(dlg,'Линии реза','select',[['white','Белые линии'],['black','Чёрные линии']]);cut.value=smallCut(c)||'white';
  const formFields=[recent,article,qty,cut];
+ for(const field of formFields){field.style='box-sizing:border-box;width:100%;max-width:100%;min-width:0';field.parentElement.style='display:flex;flex-direction:column;align-items:stretch;gap:4px;width:100%;box-sizing:border-box;margin:8px 0'}
  const status=E('p','Загружаем список сохранённых оригиналов…',dlg);status.setAttribute('role','status');
  const info=E('p','',dlg);
+ const plan=E('p','',dlg);plan.style='font-weight:bold;overflow-wrap:anywhere';
  const preview=E('img','',dlg);preview.alt='Тестовый лист А4';preview.style='width:100%;max-height:420px;object-fit:contain;background:white';preview.hidden=true;
  const result=E('p','',dlg);
- function reset(){last=null;download.disabled=true;if(url)URL.revokeObjectURL(url);url='';preview.removeAttribute('src');preview.hidden=true;info.textContent='';result.textContent=''}
+ function reset(){last=null;download.disabled=true;if(url)URL.revokeObjectURL(url);url='';preview.removeAttribute('src');preview.hidden=true;info.textContent='';plan.textContent='';result.textContent=''}
  function guard(){if(!dlg.open||smallTestDialog!==dlg||ptClient()!==c||window.backupRestoring)throw Error('Магазин изменился или тест закрыт')}
  function lock(v){smallTestBusy=v;close.disabled=v;run.disabled=v;for(const f of formFields)f.disabled=v;download.disabled=v||!last}
  async function runTest(){
   if(smallTestBusy||smallRun)return;reset();lock(true);
   try{
    guard();const a=article.value.trim();if(!a)throw Error('Введите артикул');
-   const color=cut.value;status.textContent='1 / 4 · Ищем оригинал по артикулу…';
+   const color=cut.value;status.textContent='Проверка: ищем оригинал по артикулу…';
    const o=await smallReadOriginal(c,a);guard();info.textContent=(o.meta.name||a)+' · '+o.meta.filename+' · '+(o.source.size/1048576).toFixed(2)+' МБ · '+(o.meta.category||'без категории');
-   status.textContent='2 / 4 · Проверяем правила категории…';
+   status.textContent='Проверка: читаем правила категории…';
    const r=smallTestRule(c,o.meta),p=smallTestPlan(qty.value,r);const ruleSnapshot=JSON.stringify(r);
-   status.textContent='3 / 4 · '+p.units+' компл. = '+p.pieces+' наклеек = '+p.sheets+' листов А4. Формируем один лист…';
+   plan.textContent=p.units+' компл. = '+p.pieces+' наклеек = '+p.sheets+' листов А4 (по 8 наклеек).';
+   status.textContent='Подготавливаем PNG одного листа А4…';
    const prepared=await smallPrepareOriginal(c,o,r,color,guard);
-   status.textContent='4 / 4 · Проверяем сохранённый лист и исходник…';
+   status.textContent='Проверяем сохранённый PNG и исходник…';
    const now=await smallReadOriginal(c,a);guard();
    if(now.hash!==o.hash||JSON.stringify(smallTestRule(c,now.meta))!==ruleSnapshot)throw Error('Исходник или правило изменились. Повторите тест.');
    const bm=await createImageBitmap(prepared.saved.blob);try{if(bm.width!==Math.trunc(210*600/25.4)||bm.height!==Math.trunc(297*600/25.4))throw Error('Неверные размеры листа А4')}finally{bm.close()}
    guard();url=URL.createObjectURL(prepared.saved.blob);preview.src=url;preview.hidden=false;
    last={a,hash:o.hash,ruleSnapshot,color,p,blob:prepared.saved.blob};
    status.textContent='✓ Тест пройден: оригинал найден, правило верно, PNG сохранён и проверен'+(prepared.reused?' (использован готовый лист).':'.');
-   result.textContent='А4 · 4960×7015 px · 8 наклеек на листе · '+p.sheets+' копий. Ничего не отправлено на Ozon и не напечатано.';
+   result.textContent='Готов один PNG А4 · 4960×7015 px · 8 наклеек на листе. При печати укажите '+p.sheets+' копий. Ничего не отправлено на Ozon и не напечатано.';
   }catch(e){status.textContent='Тест остановлен: '+e.message;reset()}finally{lock(false)}
  }
  const run=B(dlg,'Запустить тест',runTest);
@@ -499,10 +504,12 @@ async function smallTestOpen(){
  dlg.showModal();
  try{
   const entries=await dbRead('meta',c,true);guard();
-  const recentEntries=(entries||[]).slice().sort((a,b)=>(Number(b.created)||0)-(Number(a.created)||0)).slice(0,50);
+  const allEntries=(entries||[]).slice().sort((a,b)=>(Number(b.created)||0)-(Number(a.created)||0));
+  const recentEntries=allEntries.slice(0,50);
+  sourceCount.textContent='Сохранено оригиналов в этом магазине: '+allEntries.length+'. В списке: '+recentEntries.length+'.'+(allEntries.length>50?' Остальные можно найти по артикулу.':'');
   for(const m of recentEntries)E('option',m.article+' · '+(m.name||m.filename||'')+' · '+(m.category||'без категории'),recent).value=m.article;
-  if(!smallTestBusy&&!last&&!article.value){if(recentEntries.length){recent.value=recentEntries[0].article;article.value=recent.value}status.textContent=recentEntries.length?'Выбран последний сохранённый оригинал. Проверьте артикул.':'В базе пока нет оригиналов. Создайте новый товар или восстановите резервную копию.'}
- }catch(e){if(dlg.open&&!smallTestBusy&&!last)status.textContent='Не удалось загрузить список: '+e.message+'. Можно ввести артикул вручную.'}
+  if(!smallTestBusy&&!last&&!article.value){if(recentEntries.length===1){recent.value=recentEntries[0].article;article.value=recent.value}status.textContent=recentEntries.length>1?'Выберите нужный артикул из списка. Товары проверяются отдельно.':recentEntries.length===1?'Найден один сохранённый оригинал. Проверьте артикул.':'В базе пока нет оригиналов. Создайте новый товар или восстановите резервную копию.'}
+ }catch(e){if(dlg.open){sourceCount.textContent='Количество оригиналов не удалось определить.';if(!smallTestBusy&&!last)status.textContent='Не удалось загрузить список: '+e.message+'. Можно ввести артикул вручную.'}}
 }
 
 function ensureSmallPanel(){
