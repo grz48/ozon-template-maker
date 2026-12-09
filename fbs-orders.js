@@ -11,11 +11,68 @@ const stateKey=c=>'fbsPrintState:v1:'+c;
 const labels={awaiting_packaging:'Ожидает сборки',awaiting_deliver:'Ожидает отгрузки',delivering:'Доставляется',delivered:'Доставлен',cancelled:'Отменён',awaiting_registration:'Ожидает регистрации',awaiting_approve:'Ожидает подтверждения',arbitration:'Арбитраж',client_arbitration:'Арбитраж доставки',driver_pickup:'У водителя',acceptance_in_progress:'Приёмка',not_accepted:'Не принят',sent_by_seller:'Отправлен'};
 function openDb(){if(!dbPromise)dbPromise=new Promise((resolve,reject)=>{const r=indexedDB.open('OzonPrintSources',1);r.onupgradeneeded=()=>{const db=r.result;const m=db.createObjectStore('meta',{keyPath:'key'});m.createIndex('client','client');db.createObjectStore('images')};r.onsuccess=()=>resolve(r.result);r.onerror=()=>{dbPromise=null;reject(r.error)};r.onblocked=()=>reject(Error('База печати занята другой вкладкой'))});return dbPromise}
 async function dbRead(store,k,index=false){const db=await openDb();return new Promise((ok,no)=>{const tx=db.transaction(store),s=tx.objectStore(store),r=index?s.index('client').getAll(k):s.get(k);r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
-async function saveSources(client,rows){
- const db=await openDb(),prepared=[];
- for(const row of rows){const article=String(row.article??'');if(!article||!row.source?.src)throw Error('Не найден оригинал для артикула '+article);const blob=await (await fetch(row.source.src)).blob();if(!blob.size||!blob.type.startsWith('image/'))throw Error('Некорректный оригинал '+article);
- const template=(data.productTemplates||[]).find(t=>t.id===row.templateId&&t.client===client);prepared.push({meta:{key:key(client,article),client,article,name:row.name,category:template?.category||'',filename:row.source.name||article,created:Date.now(),size:blob.size},blob});}
- await new Promise((ok,no)=>{const tx=db.transaction(['meta','images'],'readwrite');for(const p of prepared){tx.objectStore('meta').put(p.meta);tx.objectStore('images').put(p.blob,p.meta.key)}tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Не удалось сохранить оригиналы'))});
+// Private cloud archive, separate from published card slides.
+const originalsRoot='/OzonPrintOriginals';
+const originalExt=m=>({'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/bmp':'bmp','image/tiff':'tiff','image/avif':'avif','image/heic':'heic','image/heif':'heif','image/svg+xml':'svg'})[m]||'img';
+async function originalHash(blob){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('')}
+function originalFolder(client,article){const c=String(client),a=String(article);if(!/^\d+$/.test(c)||!/^\d+$/.test(a))throw Error('Некорректный Client ID или артикул');return originalsRoot+'/'+c+'/'+a}
+const originalResource=path=>'resources?path='+encodeURIComponent(path);
+async function originalStat(call,path){try{return await call(originalResource(path))}catch(e){if(e.status===404)return null;throw e}}
+async function originalDir(call,path){
+ try{await call(originalResource(path),'PUT')}catch(e){if(e.status!==409)throw e;const m=await originalStat(call,path);if(m?.type!=='dir'||m.public_url||m.public_key)throw Error('Папка архива недоступна или опубликована: '+path)}
+}
+function originalMatches(meta,blob,hash){return meta?.type==='file'&&Number(meta.size)===blob.size&&String(meta.sha256??'').toLowerCase()===hash&&!meta.public_url&&!meta.public_key}
+async function originalPut(call,put,path,blob,hash,pause=ms=>new Promise(r=>setTimeout(r,ms))){
+ let existing=await originalStat(call,path);
+ if(existing){if(!originalMatches(existing,blob,hash))throw Error('Файл уже существует и отличается либо опубликован: '+path+'. Перезапись запрещена.');return}
+ try{
+  const u=await call('resources/upload?path='+encodeURIComponent(path)+'&overwrite=false');
+  if(typeof u.href!=='string'||new URL(u.href).protocol!=='https:')throw Error('Нет безопасного адреса загрузки оригинала');
+  await put(u.href,blob);
+ }catch(e){if(e.status!==409)throw e}
+ for(const ms of [0,500,1000,2000,4000]){
+  if(ms)await pause(ms);const m=await originalStat(call,path);
+  if(originalMatches(m,blob,hash))return;
+  if(m&&(m.type!=='file'||m.public_url||m.public_key||(m.sha256&&String(m.sha256).toLowerCase()!==hash)))throw Error('Контроль целостности не пройден: '+path);
+ }
+ throw Error('Диск не подтвердил размер и SHA-256: '+path);
+}
+async function saveSources(client,rows,progress=()=>{}){
+ const token=$('ydToken').value.trim(),prepared=[],seen=new Set();
+ if(!token)throw Error('Подключите Яндекс Диск для хранения оригиналов');
+ const guard=()=>{if(client!==ptClient()||token!==$('ydToken').value.trim())throw Error('Магазин или подключение Диска изменились')};
+ const call=async(endpoint,method='GET')=>{guard();const r=await fetch('https://cloud-api.yandex.net/v1/disk/'+endpoint,{method,headers:{Authorization:'OAuth '+token},credentials:'omit',signal:AbortSignal.timeout(60000)});if(!r.ok){const e=Error('Архив оригиналов: Яндекс Диск HTTP '+r.status);e.status=r.status;throw e}return r.status===204?{}:r.json()};
+ const put=async(url,blob)=>{guard();const r=await fetch(url,{method:'PUT',body:blob,credentials:'omit',signal:AbortSignal.timeout(120000)});if(!r.ok){const e=Error('Загрузка оригинала: HTTP '+r.status);e.status=r.status;throw e}};
+ for(const row of rows){
+  guard();const article=String(row.article??''),folder=originalFolder(client,article);
+  if(seen.has(article)||!row.source?.src)throw Error('Нет уникального оригинала для артикула '+article);seen.add(article);
+  const response=await fetch(row.source.src);if(!response.ok)throw Error('Не удалось прочитать оригинал '+article);
+  const blob=await response.blob();if(!blob.size||!blob.type.startsWith('image/')||(row.source.size!=null&&Number(row.source.size)!==blob.size))throw Error('Некорректный оригинал или размер изменился: '+article);
+  const template=(data.productTemplates||[]).find(t=>t.id===row.templateId&&t.client===client);if(!template)throw Error('Нет шаблона для оригинала '+article);
+  const hash=await originalHash(blob),filename=String(row.source.name||article),path=folder+'/original.'+originalExt(blob.type),category=String(template.category||'');
+  const manifest={schema:1,client:String(client),article,category,filename,mime:blob.type,size:blob.size,sha256:hash,original:path};
+  const info=new Blob([JSON.stringify(manifest,null,2)],{type:'application/json'}),infoHash=await originalHash(info);
+  prepared.push({row,source:row.source,folder,path,hash,info,infoHash,meta:{key:key(client,article),client,article,name:row.name,category,filename,created:Date.now(),size:blob.size,cloudPath:path,cloudManifest:folder+'/info.json',sha256:hash},blob});
+ }
+ if(!prepared.length)throw Error('Нет оригиналов для архива');
+ progress(0,prepared.length,'Проверяем закрытый архив оригиналов…');
+ await originalDir(call,originalsRoot);await originalDir(call,originalsRoot+'/'+String(client));
+ for(let i=0;i<prepared.length;i++){
+  const p=prepared[i];guard();if(p.row.source!==p.source||String(p.row.article)!==p.meta.article)throw Error('Исходник или артикул изменился');
+  progress(i,prepared.length,'Сохраняем оригинал '+p.meta.article+' · '+(i+1)+' / '+prepared.length);
+  try{
+   await originalDir(call,p.folder);
+   const infoPath=p.meta.cloudManifest,old=await originalStat(call,infoPath);
+   if(old&&!originalMatches(old,p.info,p.infoHash))throw Error('Артикул уже связан с другим оригиналом или настройками. Перезапись запрещена.');
+   await originalPut(call,put,p.path,p.blob,p.hash);
+   await originalPut(call,put,infoPath,p.info,p.infoHash);
+  }catch(e){throw Error('Оригинал '+p.meta.article+': '+e.message+'. Товар не отправлен; подтверждённые файлы остаются на Диске.')}
+  progress(i+1,prepared.length,'Оригиналы подтверждены на Диске: '+(i+1)+' / '+prepared.length);
+ }
+ guard();
+ // Retain the local cache used by the existing FBS screen.
+ try{const db=await openDb();await new Promise((ok,no)=>{const tx=db.transaction(['meta','images'],'readwrite');for(const p of prepared){tx.objectStore('meta').put(p.meta);tx.objectStore('images').put(p.blob,p.meta.key)}tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Не удалось сохранить оригиналы'))})}catch(e){throw Error('Облачный архив подтверждён, но локальная база заказов недоступна: '+e.message+'. Отправка остановлена.')}
+ guard();progress(prepared.length,prepared.length,'Оригиналы сохранены и проверены: '+prepared.length+' / '+prepared.length);
 }
 window.fbsSavePrintSources=saveSources;
 function loadJSON(k,fallback){try{return JSON.parse(localStorage.getItem(k)||'null')??fallback}catch{return fallback}}
