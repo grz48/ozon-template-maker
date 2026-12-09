@@ -254,7 +254,10 @@ const a=document.createElement('a');a.href=r.url;a.download=r.name;document.body
 window.stickerSaveAll=async()=>{for(const r of results)await saveResult(r);};
 
 // FBS uses the same rendering primitives without changing the layout tab.
-window.stickerRenderFbs=async function(file,r,count,onPage){
+window.stickerRenderFbs=async function(file,r,count,onPage,options={}){
+ const report=typeof options.progress==='function'?options.progress:()=>{};
+ const fixed=options.cut!==undefined;
+ if(fixed&&!['white','black'].includes(options.cut))throw Error('Некорректный цвет линий FBS');
  const dims={A3:[297,420],A4:[210,297],A5:[148,210],'10×15':[100,150]}[r.sheet];
  if(!dims||!Number.isSafeInteger(count)||count<1)throw Error('Неподдерживаемый формат или количество');
  const w=r.width*10,h=r.height*10,cap=r.perSheet;
@@ -267,18 +270,26 @@ window.stickerRenderFbs=async function(file,r,count,onPage){
   if(r.sheet!=='A4')throw Error('Для многоместной раскладки поддерживается А4');
   const matches=modes.map((m,i)=>({m,i})).filter(({m})=>Math.abs(m[9]?m[2]-w:m[1]-w)<.01&&Math.abs(m[9]?m[1]-h:m[2]-h)<.01&&m[3]*m[4]===cap&&m[7]!=='second');
   if(!matches.length)throw Error('Нет подходящего режима раскладки. Проверьте размеры и количество на листе.');
-  const {m,i}=matches.find(v=>v.i===Number($('stickerFormat').value))||matches[0];
+  const chosen=fixed?matches.find(v=>v.i<ORIGINAL_MODE_COUNT&&v.m[7]===options.cut&&v.m[9]===90):matches.find(v=>v.i===Number($('stickerFormat').value))||matches[0];
+   if(!chosen)throw Error('Стандартный режим FBS не найден');
+   const {m,i}=chosen;
   const [title,iw,ih,rows,cols,min,spacing,line,thickness,rotate]=m;
   const tw=cols*iw+(cols-1)*spacing,th=rows*ih+(rows-1)*spacing,border=Math.max(min,Math.min((210-tw)/2,(297-th)/2));
-  const custom=i>=ORIGINAL_MODE_COUNT,override=cutOverrides[i];
+  const custom=i>=ORIGINAL_MODE_COUNT,override=fixed?undefined:cutOverrides[i];
   c={w:iw,h:ih,rows,cols,spacing,border,borderX:custom?(210-tw)/2:border,borderY:custom?(297-th)/2:border,custom,line:override?.line??line,thickness:override?.thickness??thickness,rotate};
  }
+ report('Декодируем оригинал…');
  const im=await loadImage(file);
  for(let offset=0;offset<count;offset+=cap){
+  report('Размещаем наклейки на листе А4…');
   const [canvas,x]=canvasPage(page);
-  for(let n=0;n<Math.min(cap,count-offset);n++)paste(x,im,c,Math.floor(n/c.cols),n%c.cols);
-  lines(x,c,canvas);
-  const b=await blob(canvas);canvas.width=1;canvas.height=1;
+  let b;
+  try{
+   for(let n=0;n<Math.min(cap,count-offset);n++)paste(x,im,c,Math.floor(n/c.cols),n%c.cols);
+   lines(x,c,canvas);
+   report('Кодируем лист в PNG…');
+   b=await blob(canvas);
+  }finally{canvas.width=1;canvas.height=1;}
   await onPage(b,Math.floor(offset/cap)+1);
  }
 };
