@@ -67,16 +67,33 @@ window.fbsSavePrintSources=saveSources;
 // Full local folder backup: immutable image files plus a manifest, no API credentials.
 const backupImageDir='OzonPrintOriginals';
 const backupExt=m=>({'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/bmp':'bmp','image/tiff':'tiff','image/avif':'avif','image/heic':'heic','image/heif':'heif','image/svg+xml':'svg'})[m]||'img';
+const backupMagic='OZON-PRINT-BACKUP-V1\n';
+const legacyBackupName=m=>m.sha256+'.'+backupExt(m.mime);
+const packedBackupName=m=>legacyBackupName(m)+'.backup';
+const packBackup=blob=>new Blob([backupMagic,blob],{type:'application/octet-stream'});
+async function unpackBackup(file,m){
+ if(!file)throw Error('Отсутствует оригинал '+m.article);
+ let blob;
+ if(m.file===packedBackupName(m)){
+  if(file.size!==m.size+backupMagic.length||await file.slice(0,backupMagic.length).text()!==backupMagic)throw Error('Повреждён контейнер '+m.article);
+  blob=file.slice(backupMagic.length,file.size,m.mime);
+ }else if(m.file===legacyBackupName(m)){
+  if(file.size!==m.size)throw Error('Повреждён старый оригинал '+m.article);
+  blob=file.slice(0,file.size,m.mime);
+ }else throw Error('Неизвестный формат оригинала '+m.article);
+ if(blob.size!==m.size||await originalHash(blob)!==m.sha256)throw Error('Контрольная сумма оригинала не совпала: '+m.article);
+ return blob;
+}
 function backupEntry(m,blob,sha){
  if(!m||typeof m.client!=='string'||!m.client||typeof m.article!=='string'||!m.article||m.key!==key(m.client,m.article)||!blob?.size||!blob.type.startsWith('image/')||!/^\w+$/.test(backupExt(blob.type))||!/^[a-f0-9]{64}$/.test(sha))throw Error('Некорректный оригинал: '+(m?.article||''));
  const {cloudPath,cloudManifest,...safe}=m;
- return {...safe,size:blob.size,mime:blob.type,sha256:sha,storage:'local',file:sha+'.'+backupExt(blob.type)};
+ return {...safe,size:blob.size,mime:blob.type,sha256:sha,storage:'local',file:packedBackupName({sha256:sha,mime:blob.type})};
 }
 function validateBackupEntries(entries){
  if(!Array.isArray(entries))throw Error('В копии нет реестра оригиналов');
  const seen=new Set();
  for(const m of entries){
-  if(!m||typeof m.client!=='string'||!m.client||typeof m.article!=='string'||!m.article||m.key!==key(m.client,m.article)||seen.has(m.key)||!Number.isSafeInteger(m.size)||m.size<1||typeof m.mime!=='string'||!m.mime.startsWith('image/')||typeof m.sha256!=='string'||!/^[a-f0-9]{64}$/.test(m.sha256)||m.file!==m.sha256+'.'+backupExt(m.mime)||typeof m.category!=='string'||typeof m.filename!=='string')throw Error('Некорректная запись оригинала в копии');
+  if(!m||typeof m.client!=='string'||!m.client||typeof m.article!=='string'||!m.article||m.key!==key(m.client,m.article)||seen.has(m.key)||!Number.isSafeInteger(m.size)||m.size<1||typeof m.mime!=='string'||!m.mime.startsWith('image/')||typeof m.sha256!=='string'||!/^[a-f0-9]{64}$/.test(m.sha256)||![legacyBackupName(m),packedBackupName(m)].includes(m.file)||typeof m.category!=='string'||typeof m.filename!=='string')throw Error('Некорректная запись оригинала в копии');
   seen.add(m.key);
  }
  return entries;
@@ -96,49 +113,58 @@ async function backupWriteFile(dir,name,blob){
  const fh=await dir.getFileHandle(name,{create:true}),w=await fh.createWritable();
  try{await w.write(blob);await w.close()}catch(e){try{await w.abort()}catch{}throw e}
 }
-// Android galleries normally skip media under a directory containing .nomedia.
-// Scope this to the application's dedicated backup subfolder, never its parent.
-async function ensureBackupNoMedia(dir){
- if(await backupFile(dir,'.nomedia'))return true;
- await backupWriteFile(dir,'.nomedia',new Blob([],{type:'application/octet-stream'}));
- if(!await backupFile(dir,'.nomedia'))throw Error('Не подтверждено создание .nomedia');
- return true;
-}
-const verifiedFolders=new WeakMap();
-async function exportOriginalFolder(root,oldEntries,progress=()=>{},galleryStatus=()=>{}){
+// Store the exact original bytes behind a non-image header, not as gallery media.
+async function exportOriginalFolder(root,oldEntries,progress=()=>{}){
  const snap=await sourceSnapshot(),entries=[],blobs=new Map();
  for(const m of snap.meta){
   const blob=snap.blobs.get(m.key);
   if(!blob)throw Error('Нет локального файла для '+m.article);
   const sha=m.sha256||await originalHash(blob),entry=backupEntry(m,blob,sha);
-  entries.push(entry);blobs.set(entry.file,blob);
+  entries.push(entry);blobs.set(entry.file,{entry,blob});
  }
  validateBackupEntries(entries);
  if(oldEntries!==undefined)assertBackupCoverage(oldEntries,entries);
  const dir=await root.getDirectoryHandle(backupImageDir,{create:true});
- // A browser/provider may reject dotfiles. Do not sacrifice a valid backup in that case.
- try{await ensureBackupNoMedia(dir)}catch(e){galleryStatus('Не удалось создать .nomedia в OzonPrintOriginals: '+(e?.message||String(e))+'. Копии могут быть видны в галерее.')}
- let verified=verifiedFolders.get(root);if(!verified){verified=new Map();verifiedFolders.set(root,verified)}
  let n=0;
- for(const [name,blob] of blobs){
-  const sha=name.split('.')[0];let file=await backupFile(dir,name);
-  if(file){const stamp=file.size+':'+file.lastModified;if(file.size!==blob.size||verified.get(name)!==stamp&&await originalHash(file)!==sha)throw Error('Повреждён существующий файл копии: '+name+'. Выберите новую папку.');verified.set(name,stamp)}
-  else{
-   if(await originalHash(blob)!==sha)throw Error('Локальный оригинал повреждён: '+name);
-   await backupWriteFile(dir,name,blob);file=await backupFile(dir,name);
-   if(!file||file.size!==blob.size||await originalHash(file)!==sha)throw Error('Не подтверждена запись файла '+name);
-   verified.set(name,file.size+':'+file.lastModified);
+ for(const [name,{entry,blob}] of blobs){
+  let file=await backupFile(dir,name);
+  if(!file){
+   if(await originalHash(blob)!==entry.sha256)throw Error('Локальный оригинал повреждён: '+entry.article);
+   await backupWriteFile(dir,name,packBackup(blob));file=await backupFile(dir,name);
   }
+  await unpackBackup(file,entry);
   progress(++n,blobs.size);
  }
  return entries;
 }
+// Called ONLY after the new manifest has been written and read back.
+// Only the exact old hash-named copies in our backup subfolder may be removed.
+async function cleanupLegacyBackups(root,entries,confirmManifest){
+ validateBackupEntries(entries);
+ const dir=await root.getDirectoryHandle(backupImageDir);
+ const unique=new Map(entries.map(m=>[legacyBackupName(m),m]));
+ let removed=0;const warnings=[];
+ for(const [name,m] of unique){
+  try{
+   if(m.file!==packedBackupName(m))throw Error('Новая копия не в служебном формате');
+   const old=await backupFile(dir,name);if(!old)continue;
+   await unpackBackup(old,{...m,file:name});
+   await unpackBackup(await backupFile(dir,m.file),m);
+   await confirmManifest();
+   await dir.removeEntry(name);
+   if(await backupFile(dir,name))throw Error('Старый файл ещё существует');
+   removed++;
+  }catch(e){warnings.push(name+': '+(e?.message||String(e)))}
+ }
+ return {removed,warnings};
+}
+window.fbsBackupCleanup=cleanupLegacyBackups;
 async function restoreOriginalFolder(root,entries,progress=()=>{}){
  validateBackupEntries(entries);const dir=entries.length?await root.getDirectoryHandle(backupImageDir):null;
  const snap=await sourceSnapshot(),old=new Map(snap.meta.map(m=>[m.key,m])),prepared=[],read=new Map();
  for(const m of entries){
   let blob=read.get(m.file);
-  if(!blob){const file=await backupFile(dir,m.file);if(!file||file.size!==m.size||await originalHash(file)!==m.sha256)throw Error('Отсутствует или повреждён оригинал '+m.article);blob=new Blob([file],{type:m.mime});read.set(m.file,blob)}
+  if(!blob){blob=await unpackBackup(await backupFile(dir,m.file),m);read.set(m.file,blob)}
   if(blob.size!==m.size||blob.type!==m.mime)throw Error('Несовместимые записи оригинала '+m.article);
   const prev=snap.blobs.get(m.key);if(prev&&await originalHash(prev)!==m.sha256||old.get(m.key)?.sha256&&old.get(m.key).sha256!==m.sha256)throw Error('Артикул '+m.article+' уже связан с другим оригиналом. Восстановление остановлено.');
   const {file,...meta}=m;prepared.push({meta,blob,previous:JSON.stringify(old.get(m.key)??null),hadBlob:!!prev});progress(prepared.length,entries.length);
