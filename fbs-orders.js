@@ -96,8 +96,16 @@ async function backupWriteFile(dir,name,blob){
  const fh=await dir.getFileHandle(name,{create:true}),w=await fh.createWritable();
  try{await w.write(blob);await w.close()}catch(e){try{await w.abort()}catch{}throw e}
 }
+// Android galleries normally skip media under a directory containing .nomedia.
+// Scope this to the application's dedicated backup subfolder, never its parent.
+async function ensureBackupNoMedia(dir){
+ if(await backupFile(dir,'.nomedia'))return true;
+ await backupWriteFile(dir,'.nomedia',new Blob([],{type:'application/octet-stream'}));
+ if(!await backupFile(dir,'.nomedia'))throw Error('Не подтверждено создание .nomedia');
+ return true;
+}
 const verifiedFolders=new WeakMap();
-async function exportOriginalFolder(root,oldEntries,progress=()=>{}){
+async function exportOriginalFolder(root,oldEntries,progress=()=>{},galleryStatus=()=>{}){
  const snap=await sourceSnapshot(),entries=[],blobs=new Map();
  for(const m of snap.meta){
   const blob=snap.blobs.get(m.key);
@@ -108,6 +116,8 @@ async function exportOriginalFolder(root,oldEntries,progress=()=>{}){
  validateBackupEntries(entries);
  if(oldEntries!==undefined)assertBackupCoverage(oldEntries,entries);
  const dir=await root.getDirectoryHandle(backupImageDir,{create:true});
+ // A browser/provider may reject dotfiles. Do not sacrifice a valid backup in that case.
+ try{await ensureBackupNoMedia(dir)}catch(e){galleryStatus('Не удалось создать .nomedia в OzonPrintOriginals: '+(e?.message||String(e))+'. Копии могут быть видны в галерее.')}
  let verified=verifiedFolders.get(root);if(!verified){verified=new Map();verifiedFolders.set(root,verified)}
  let n=0;
  for(const [name,blob] of blobs){
