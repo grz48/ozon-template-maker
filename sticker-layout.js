@@ -243,7 +243,7 @@ label.append(qty);tile.append(label);
 $('stickerThumbs').append(tile);
 }
 };
-function clearResults(){manualState=null;selectedSlot=null;$('stickerManual').hidden=true;$('stickerManualPages').replaceChildren();for(const r of results){URL.revokeObjectURL(r.url);if(r.previewUrl)URL.revokeObjectURL(r.previewUrl)}results=[];$('stickerResults').replaceChildren();$('stickerSaveAll').hidden=true;}
+function clearResults(){manualState=null;selectedSlot=null;$('stickerManual').hidden=true;$('stickerManualPages').replaceChildren();for(const r of results){URL.revokeObjectURL(r.url);if(r.previewUrl)URL.revokeObjectURL(r.previewUrl)}results=[];$('stickerResults').replaceChildren();$('stickerShareStatus').textContent='';stickerBatchSaveUi();}
 window.stickerClear=()=>{if(busy)return;clearResults();stickerClearThumbs();mixedCounts=[];$('stickerFiles').value='';$('stickerSecond').value='';$('stickerStatus').textContent='';stickerChanged();};
 function loadImage(file){return new Promise((resolve,reject)=>{const url=URL.createObjectURL(file),im=new Image();im.onload=()=>{URL.revokeObjectURL(url);resolve(im)};im.onerror=()=>{URL.revokeObjectURL(url);reject(Error('Не удалось открыть '+file.name))};im.src=url;});}
 function canvasPage(page=PAGE){const c=document.createElement('canvas');c.width=px(page[0]);c.height=px(page[1]);const x=c.getContext('2d',{alpha:false});x.fillStyle='white';x.fillRect(0,0,c.width,c.height);x.imageSmoothingEnabled=true;x.imageSmoothingQuality='high';return [c,x];}
@@ -265,14 +265,68 @@ for(let col=0;col<=c.cols;col++){const xx=b+col*(iw+gap);x.fillRect(xx,b,thick,c
 for(let row=0;row<=c.rows;row++){const yy=b+row*(ih+gap);x.fillRect(b,yy,canvas.width-2*b,thick);}
 }
 function blob(c){return new Promise((resolve,reject)=>c.toBlob(b=>b?resolve(b):reject(Error('Не удалось создать PNG')),'image/png'));}
+function downloadSticker(r){const a=document.createElement('a');a.href=r.url;a.download=r.name;document.body.append(a);a.click();a.remove()}
 async function saveResult(r){
-const file=new File([r.blob],r.name,{type:'image/png'});
-if(navigator.canShare&&navigator.share&&navigator.canShare({files:[file]})){
-try{await navigator.share({files:[file],title:r.name});return;}catch(e){if(e.name==='AbortError')return;}
+ if(busy)return;
+ const file=new File([r.blob],r.name,{type:'image/png'});
+ if(navigator.canShare&&navigator.share&&navigator.canShare({files:[file]})){
+  try{await navigator.share({files:[file]});return;}catch(e){if(e.name==='AbortError')return;}
+ }
+ downloadSticker(r);
 }
-const a=document.createElement('a');a.href=r.url;a.download=r.name;document.body.append(a);a.click();a.remove();
+const SHARE_COUNT_LIMIT=10,SHARE_BYTES_LIMIT=50*1024*1024;
+function stickerShareLimit(rows){
+ const bytes=rows.reduce((n,r)=>n+r.blob.size,0);
+ return {bytes,tooLarge:rows.length>SHARE_COUNT_LIMIT||bytes>SHARE_BYTES_LIMIT};
 }
-window.stickerSaveAll=async()=>{for(const r of results)await saveResult(r);};
+function stickerBatchSaveUi(){
+ const n=results.length,limit=stickerShareLimit(results);
+ $('stickerBatchSave').hidden=n<2;
+ $('stickerSaveAll').disabled=busy||n<2||limit.tooLarge||!navigator.share||!navigator.canShare;
+ $('stickerDownloadAll').disabled=busy||n<2;
+ $('stickerShareInfo').textContent=n+' PNG · '+(limit.bytes/1048576).toFixed(1)+' МБ'+(limit.tooLarge?' · превышен лимит передачи Chrome (10 файлов / 50 МБ). Сохраните все PNG.':'');
+}
+function stickerSaving(active){busy=active;$('stickerGenerate').disabled=active;$('stickerClearButton').disabled=active;stickerBatchSaveUi()}
+window.stickerSaveAll=async()=>{
+ if(busy||results.length<2)return;
+ const status=$('stickerShareStatus'),rows=results.slice(),limit=stickerShareLimit(rows);
+ if(limit.tooLarge){status.textContent='Партия превышает лимит браузера. Нажмите «Сохранить все PNG».';return}
+ try{
+  const files=rows.map(r=>new File([r.blob],r.name,{type:'image/png'}));
+  if(!navigator.share||!navigator.canShare||!navigator.canShare({files})){status.textContent='Браузер не поддерживает передачу нескольких PNG. Сохраните все PNG.';return}
+  stickerSaving(true);
+  status.textContent='Передаём '+files.length+' файлов одним пакетом…';
+  // Exactly one share call per user gesture; no sequential share dialogs.
+  await navigator.share({files});
+  status.textContent='Передача '+files.length+' файлов в системное меню завершена. Проверьте число страниц в Epson. Печать не подтверждена.';
+ }catch(e){status.textContent=e.name==='AbortError'?'Передача отменена. Листы сохранены в программе.':'Не удалось передать пакет: '+e.message+'. Сохраните все PNG.'}
+ finally{stickerSaving(false)}
+};
+window.stickerDownloadAll=async()=>{
+ if(busy||results.length<2)return;
+ const status=$('stickerShareStatus'),rows=results.slice();
+ stickerSaving(true);
+ let done=0;
+ try{
+  if(typeof window.showDirectoryPicker==='function'){
+   const root=await window.showDirectoryPicker({mode:'readwrite'});
+   const dirname='OzonPrint_'+Date.now()+'_'+Math.random().toString(36).slice(2,8);
+   const dir=await root.getDirectoryHandle(dirname,{create:true});
+   for(const r of rows){
+    const handle=await dir.getFileHandle(r.name,{create:true}),writer=await handle.createWritable();
+    try{await writer.write(r.blob);await writer.close()}catch(e){try{await writer.abort()}catch{}throw e}
+    if((await handle.getFile()).size!==r.blob.size)throw Error('Размер сохранённого файла не совпал: '+r.name);
+    status.textContent='Сохранено '+(++done)+' / '+rows.length+' PNG';
+   }
+   status.textContent='Сохранено '+done+' PNG в папку '+dirname+'. Откройте Epson и выберите все изображения из неё.';
+  }else{
+   // Browser may require permission for multiple downloads; never claim completion.
+   for(const r of rows){downloadSticker(r);done++}
+   status.textContent='Запрошено '+done+' скачиваний. Разрешите несколько загрузок, если браузер спросит, и проверьте все файлы в «Загрузках».';
+  }
+ }catch(e){status.textContent=e.name==='AbortError'?'Сохранение отменено.':'Сохранено '+done+' из '+rows.length+'. '+e.message+'. Остальные листы доступны для отдельного скачивания.'}
+ finally{stickerSaving(false)}
+};
 
 // FBS uses the same rendering primitives without changing the layout tab.
 window.stickerRenderFbs=async function(file,r,count,onPage,options={}){
@@ -338,13 +392,13 @@ async function stickerSeparateSheets(files,c,status){
    const item=document.createElement('div');item.className='panel';
    const preview=document.createElement('img');preview.src=previewUrl;preview.loading='lazy';preview.alt='Лист '+(p+1)+' — '+file.name;preview.style='width:100%;height:auto;max-height:420px;object-fit:contain;background:white';
    const caption=document.createElement('p');caption.textContent='Лист '+(p+1)+' · '+file.name+' · '+ipp+' наклеек · '+(b.size/1048576).toFixed(1)+' МБ · '+width+'×'+height+' px';
-   const button=document.createElement('button');button.textContent='Сохранить в галерею';button.className='primary';button.onclick=()=>saveResult(r);
-   item.append(preview,caption,button);$('stickerResults').append(item);
+   const button=document.createElement('button');button.textContent='Передать лист';button.className='primary';button.onclick=()=>saveResult(r);const dl=document.createElement('button');dl.textContent='Скачать PNG';dl.onclick=()=>{if(!busy)downloadSticker(r)};
+   item.append(preview,caption,button,dl);$('stickerResults').append(item);
   }catch(e){errors.push(file.name+': '+e.message)}
   finally{if(canvas){canvas.width=canvas.height=1}}
   await new Promise(ok=>setTimeout(ok,0));
  }
- $('stickerSaveAll').hidden=results.length<2;
+ stickerBatchSaveUi();
  status.textContent='Готово '+results.length+' из '+files.length+' листов А4 · '+results.length*ipp+' наклеек.'+(errors.length?' Ошибки: '+errors.join('; '):' Выберите сохранение нужных листов.');
 }
 window.stickerGenerate=async()=>{
@@ -382,14 +436,14 @@ const r={blob:b,name,url};results.push(r);
 const item=document.createElement('div');item.className='panel';
 const preview=document.createElement('img');preview.src=url;preview.alt='Лист '+(p+1);preview.style='width:100%;height:auto;max-height:420px;object-fit:contain;background:white';
 const caption=document.createElement('p');caption.textContent='Лист '+(p+1)+' · '+(b.size/1048576).toFixed(1)+' МБ · '+canvas.width+'×'+canvas.height+' px';
-const button=document.createElement('button');button.textContent='Сохранить в галерею';button.className='primary';button.onclick=()=>saveResult(r);
-item.append(preview,caption,button);$('stickerResults').append(item);
+const button=document.createElement('button');button.textContent='Передать лист';button.className='primary';button.onclick=()=>saveResult(r);const dl=document.createElement('button');dl.textContent='Скачать PNG';dl.onclick=()=>{if(!busy)downloadSticker(r)};
+item.append(preview,caption,button,dl);$('stickerResults').append(item);
 await new Promise(resolve=>setTimeout(resolve,0));
 }
-$('stickerSaveAll').hidden=results.length<2;
+stickerBatchSaveUi();
 renderManual();
-status.textContent='Готово: '+results.length+' лист(ов). Выберите «Сохранить в галерею».';
-}catch(e){status.textContent='Ошибка: '+e.message;}finally{busy=false;$('stickerGenerate').disabled=false;locked.forEach((e,j)=>e.disabled=oldDisabled[j]);}
+status.textContent='Готово: '+results.length+' лист(ов). Выберите передачу или скачивание PNG.';
+}catch(e){status.textContent='Ошибка: '+e.message;}finally{busy=false;$('stickerGenerate').disabled=false;locked.forEach((e,j)=>e.disabled=oldDisabled[j]);stickerBatchSaveUi();}
 };
 
 function renderManual(){
@@ -437,7 +491,7 @@ const item=$('stickerResults').children[p],preview=item.querySelector('img'),cap
 preview.src=url;caption.textContent='Лист '+(p+1)+' · '+(b.size/1048576).toFixed(1)+' МБ · '+canvas.width+'×'+canvas.height+' px';
 }
 $('stickerStatus').textContent='Расположение обновлено. Листы готовы к сохранению.';
-}finally{busy=false;$('stickerGenerate').disabled=false;}
+}finally{busy=false;$('stickerGenerate').disabled=false;stickerBatchSaveUi();}
 }
 window.stickerResetOrder=()=>{
 if(!manualState||busy)return;
