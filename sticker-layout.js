@@ -18,7 +18,7 @@ const modes=[
 ['100×70 мм — поворот 90°, чёрные линии',100,70,4,2,2.5,0,'black',.04,90]
 ];
 const $=id=>document.getElementById(id);
-let results=[],busy=false,cutOverrides={},cutUnlocked=false,mixedCounts=[],manualState=null,selectedSlot=null;
+let results=[],busy=false,cutOverrides={},cutUnlocked=null,mixedCounts=[],manualState=null,selectedSlot=null;
 const px=mm=>Math.trunc(mm*MM);
 const ORIGINAL_MODE_COUNT=modes.length;
 const CUSTOM_STORE_KEY='stickerCustomModes:v1';
@@ -44,6 +44,7 @@ return {id:String(raw.id||''),name:String(raw.name||'').trim().slice(0,70),w,h,r
 function customLabel(c){return (c.name?c.name+' · ':'')+c.w+'×'+c.h+' мм — '+(c.cut==='black'?'чёрная линия':'без линий, белый промежуток');}
 function customTuple(c){return [customLabel(c),c.w,c.h,c.rows,c.cols,c.border,c.gap,c.cut==='black'?'black':undefined,c.cut==='black'?c.thickness:undefined,c.rotate];}
 function reloadCustomModes(){
+cutUnlocked=null;
 modes.splice(ORIGINAL_MODE_COUNT);
 for(const c of customModes)modes.push(customTuple(c));
 for(const k of Object.keys(cutOverrides))if(Number(k)>=ORIGINAL_MODE_COUNT)delete cutOverrides[k];
@@ -163,34 +164,43 @@ const override=cutOverrides[index],custom=index>=ORIGINAL_MODE_COUNT;return {tit
 }
 function info(c){return c.rows+' × '+c.cols+' = '+(c.rows*c.cols)+' наклеек на листе · '+c.w+'×'+c.h+' мм'+(c.custom?' · '+(c.line==='black'?'чёрная линия '+c.thickness+' мм':'белый промежуток '+c.spacing+' мм'):'');}
 window.stickerChanged=()=>{
-const c=cfg();const selected=customModeSelected();if(editingCustomId&&editingCustomId!==selected?.id){editingCustomId=null;$('stickerCancelCustom').hidden=true;$('stickerCustomMessage').textContent='Редактирование предыдущего режима отменено.';}$('stickerModeInfo').textContent=info(c);if(!$('stickerMixed').checked){$('stickerManual').hidden=true;$('stickerManual').open=false;}$('stickerSecondWrap').hidden=$('stickerMixed').checked||!c.second;
+const index=Number($('stickerFormat').value)||0;if(cutUnlocked!==index)cutUnlocked=null;const c=cfg();const selected=customModeSelected();if(editingCustomId&&editingCustomId!==selected?.id){editingCustomId=null;$('stickerCancelCustom').hidden=true;$('stickerCustomMessage').textContent='Редактирование предыдущего режима отменено.';}$('stickerModeInfo').textContent=info(c);if(!$('stickerMixed').checked){$('stickerManual').hidden=true;$('stickerManual').open=false;}$('stickerSecondWrap').hidden=$('stickerMixed').checked||!c.second;
 $('stickerFiles').multiple=c.multiple||$('stickerMixed').checked;
 $('stickerFilesInfo').textContent=$('stickerMixed').checked?'Загрузите изображения и задайте количество каждого.':(c.multiple?'Можно загрузить несколько разных изображений.':'Выберите одно изображение.');stickerLineUi();stickerCustomButtons();
 };
+function lineModeIndex(){return Number($('stickerFormat').value)||0;}
 function stickerLineUi(){
-const c=cfg(),hasLines=!!c.thickness,controls=$('stickerLineControls'),unlock=$('stickerUnlock');
-if(!controls)return;
-unlock.hidden=cutUnlocked||!hasLines;controls.hidden=!cutUnlocked||!hasLines;
-$('stickerLineThickness').value=hasLines?c.thickness:'';
-$('stickerLineColor').value=c.line==='white'?'white':'black';
-$('stickerLineInfo').textContent=hasLines?'Текущая линия: '+c.thickness+' мм, '+(c.line==='white'?'белая':'чёрная')+'. После перезагрузки восстановится стандарт.':'В этом режиме линии реза не предусмотрены.';
-if(!hasLines){unlock.hidden=true;controls.hidden=true;}
+ const index=lineModeIndex(),c=cfg(),base=modes[index],allowed=index<ORIGINAL_MODE_COUNT||!!base[8],unlocked=allowed&&cutUnlocked===index,changed=Object.hasOwn(cutOverrides,index),hasLines=!!c.thickness;
+ const controls=$('stickerLineControls'),unlock=$('stickerUnlock');if(!controls)return;
+ unlock.hidden=!allowed||unlocked;controls.hidden=!unlocked;
+ $('stickerLockLines').hidden=!unlocked;
+ $('stickerLineThickness').value=hasLines?c.thickness:(base[8]||0.1);
+ $('stickerLineColor').value=hasLines?(c.line==='white'?'white':'black'):'none';
+ $('stickerLineThickness').disabled=!hasLines;
+ $('stickerResetLineButton').disabled=!changed;
+ $('stickerLineInfo').textContent=(hasLines?'Линия: '+(c.line==='white'?'белая':'чёрная')+' · '+String(c.thickness).replace('.',',')+' мм':'Без линий реза')+(changed?' · изменено на текущий сеанс':' · стандарт')+(allowed?(unlocked?' · разблокировано':' · заблокировано'):' · измените собственный режим в его редакторе');
+ $('stickerLineSummary').textContent=(hasLines?(c.line==='white'?'Белая':'Чёрная')+' · '+String(c.thickness).replace('.',',')+' мм':'Без линий')+(changed?' · изменено':'')+(unlocked?' · 🔓':' · 🔒');
 }
 window.stickerUnlockLines=()=>{
-if(!confirm('Изменение линий реза может повлиять на ручную вырезку. Разблокировать настройки только на текущий сеанс?'))return;
-const answer=prompt('Для подтверждения введите слово РЕЗКА');
-if(answer!=='РЕЗКА')return;
-cutUnlocked=true;stickerLineUi();
+ if(busy)return;const index=lineModeIndex(),base=modes[index];if(index>=ORIGINAL_MODE_COUNT&&!base[8])return;
+ if(!confirm('Разблокировать линии реза выбранного режима? Изменения действуют до перезагрузки страницы. Размеры, поля, промежутки и сетка останутся прежними.'))return;
+ const answer=prompt('Для подтверждения введите слово РЕЗКА');
+ if(answer!=='РЕЗКА')return;
+ cutUnlocked=index;stickerLineUi();
 };
+window.stickerLockLines=()=>{cutUnlocked=null;stickerLineUi()};
 window.stickerLineChange=()=>{
-if(!cutUnlocked)return;
-const index=Number($('stickerFormat').value)||0,base=modes[index];
-if(!base[7])return;
-const thickness=Number($('stickerLineThickness').value),line=$('stickerLineColor').value;
-if(!Number.isFinite(thickness)||thickness<0.01||thickness>2||!['black','white'].includes(line)){alert('Толщина линии должна быть от 0,01 до 2 мм.');stickerLineUi();return;}
-cutOverrides[index]={thickness,line};stickerLineUi();
+ const index=lineModeIndex();if(busy||cutUnlocked!==index){stickerLineUi();return}
+ const line=$('stickerLineColor').value,thickness=Number($('stickerLineThickness').value);
+ if(!['none','black','white'].includes(line)||line!=='none'&&(!Number.isFinite(thickness)||thickness<0.01||thickness>2)){alert('Толщина линии должна быть от 0,01 до 2 мм.');stickerLineUi();return}
+ cutOverrides[index]={line,thickness:line==='none'?0:thickness};
+ stickerLineUi();$('stickerLineNotice').textContent='Настройки применены к новым листам. Уже созданные PNG не меняются — при необходимости создайте листы заново.';
 };
-window.stickerResetLines=()=>{if(!confirm('Вернуть стандартные линии реза для выбранного режима?'))return;delete cutOverrides[Number($('stickerFormat').value)||0];stickerLineUi();};
+window.stickerResetLines=()=>{
+ const index=lineModeIndex();if(busy||cutUnlocked!==index)return;
+ if(!confirm('Вернуть стандартные линии реза для выбранного режима?'))return;
+ delete cutOverrides[index];cutUnlocked=null;stickerLineUi();$('stickerLineNotice').textContent='Стандарт восстановлен. Для изменения уже созданных PNG сформируйте листы заново.';
+};
 window.stickerMixedChanged=()=>{
 const mixed=$('stickerMixed').checked;
 $('stickerFiles').multiple=mixed||cfg().multiple;
