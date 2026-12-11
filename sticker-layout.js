@@ -165,8 +165,7 @@ const override=cutOverrides[index],custom=index>=ORIGINAL_MODE_COUNT;return {tit
 function info(c){return c.rows+' × '+c.cols+' = '+(c.rows*c.cols)+' наклеек на листе · '+c.w+'×'+c.h+' мм'+(c.custom?' · '+(c.line==='black'?'чёрная линия '+c.thickness+' мм':'белый промежуток '+c.spacing+' мм'):'');}
 window.stickerChanged=()=>{
 const index=Number($('stickerFormat').value)||0;if(cutUnlocked!==index)cutUnlocked=null;const c=cfg();const selected=customModeSelected();if(editingCustomId&&editingCustomId!==selected?.id){editingCustomId=null;$('stickerCancelCustom').hidden=true;$('stickerCustomMessage').textContent='Редактирование предыдущего режима отменено.';}$('stickerModeInfo').textContent=info(c);if(!$('stickerMixed').checked){$('stickerManual').hidden=true;$('stickerManual').open=false;}$('stickerSecondWrap').hidden=$('stickerMixed').checked||!c.second;
-$('stickerFiles').multiple=c.multiple||$('stickerMixed').checked;
-$('stickerFilesInfo').textContent=$('stickerMixed').checked?'Загрузите изображения и задайте количество каждого.':(c.multiple?'Можно загрузить несколько разных изображений.':'Выберите одно изображение.');stickerLineUi();stickerCustomButtons();
+stickerInputMode(c);stickerLineUi();stickerCustomButtons();
 };
 function lineModeIndex(){return Number($('stickerFormat').value)||0;}
 function stickerLineUi(){
@@ -201,13 +200,25 @@ window.stickerResetLines=()=>{
  if(!confirm('Вернуть стандартные линии реза для выбранного режима?'))return;
  delete cutOverrides[index];cutUnlocked=null;stickerLineUi();$('stickerLineNotice').textContent='Стандарт восстановлен. Для изменения уже созданных PNG сформируйте листы заново.';
 };
+function stickerInputMode(c=cfg()){
+ const mixed=$('stickerMixed').checked,separate=$('stickerSeparate').checked,files=$('stickerFiles').files||[];
+ $('stickerFiles').multiple=mixed||separate||c.multiple;
+ $('stickerSecondWrap').hidden=mixed||!c.second;
+ const n=files.length,plan=$('stickerBatchPlan');plan.hidden=!separate;
+ if(separate){plan.textContent=n?n+' эскизов → '+n+' листов А4 · '+n*c.rows*c.cols+' наклеек'+(c.second?' (последняя наклейка каждого листа — общее второе изображение)':''):'Выберите несколько эскизов. Каждый займёт отдельный лист А4.'}
+ $('stickerFilesInfo').textContent=n?('Загружено изображений: '+n):separate?'Выберите несколько изображений.':mixed?'Загрузите изображения и задайте количество каждого.':c.multiple?'Можно загрузить несколько разных изображений.':'Выберите одно изображение.';
+ if(!mixed&&!separate&&!c.multiple&&n>1)$('stickerFilesInfo').textContent+=' · Выберите один файл или включите отдельные листы.';
+}
+window.stickerSeparateChanged=()=>{
+ if(busy)return;
+ if($('stickerSeparate').checked)$('stickerMixed').checked=false;
+ stickerChanged();stickerFilesChanged();
+};
 window.stickerMixedChanged=()=>{
-const mixed=$('stickerMixed').checked;
-$('stickerFiles').multiple=mixed||cfg().multiple;
-$('stickerSecondWrap').hidden=mixed||!cfg().second;
-if(!mixed&&$('stickerFiles').files.length>1){$('stickerFiles').value='';}
-stickerFilesChanged();
-if(!mixed){$('stickerManual').hidden=true;$('stickerManual').open=false;}else if(manualState){renderManual();}
+ if(busy)return;
+ if($('stickerMixed').checked)$('stickerSeparate').checked=false;
+ stickerChanged();stickerFilesChanged();
+ if(!$('stickerMixed').checked){$('stickerManual').hidden=true;$('stickerManual').open=false;}else if(manualState){renderManual();}
 };
 let stickerThumbUrls=[];
 function stickerClearThumbs(){for(const url of stickerThumbUrls)URL.revokeObjectURL(url);stickerThumbUrls=[];$('stickerThumbs').replaceChildren();}
@@ -215,7 +226,7 @@ window.stickerFilesChanged=()=>{
 stickerClearThumbs();
 const files=Array.from($('stickerFiles').files||[]),mixed=$('stickerMixed').checked;
 mixedCounts=files.map(()=>1);
-$('stickerFilesInfo').textContent=files.length?('Загружено изображений: '+files.length):'Файлы не выбраны';
+stickerInputMode();
 for(const file of files){
 const url=URL.createObjectURL(file);stickerThumbUrls.push(url);
 const tile=document.createElement('div');tile.style='width:108px;max-width:calc(50% - 6px);background:#292d39;border:1px solid #41475a;border-radius:10px;padding:6px;overflow:hidden';
@@ -232,8 +243,8 @@ label.append(qty);tile.append(label);
 $('stickerThumbs').append(tile);
 }
 };
-function clearResults(){manualState=null;selectedSlot=null;$('stickerManual').hidden=true;$('stickerManualPages').replaceChildren();for(const r of results)URL.revokeObjectURL(r.url);results=[];$('stickerResults').replaceChildren();$('stickerSaveAll').hidden=true;}
-window.stickerClear=()=>{clearResults();stickerClearThumbs();mixedCounts=[];$('stickerFiles').value='';$('stickerSecond').value='';$('stickerStatus').textContent='';stickerChanged();};
+function clearResults(){manualState=null;selectedSlot=null;$('stickerManual').hidden=true;$('stickerManualPages').replaceChildren();for(const r of results){URL.revokeObjectURL(r.url);if(r.previewUrl)URL.revokeObjectURL(r.previewUrl)}results=[];$('stickerResults').replaceChildren();$('stickerSaveAll').hidden=true;}
+window.stickerClear=()=>{if(busy)return;clearResults();stickerClearThumbs();mixedCounts=[];$('stickerFiles').value='';$('stickerSecond').value='';$('stickerStatus').textContent='';stickerChanged();};
 function loadImage(file){return new Promise((resolve,reject)=>{const url=URL.createObjectURL(file),im=new Image();im.onload=()=>{URL.revokeObjectURL(url);resolve(im)};im.onerror=()=>{URL.revokeObjectURL(url);reject(Error('Не удалось открыть '+file.name))};im.src=url;});}
 function canvasPage(page=PAGE){const c=document.createElement('canvas');c.width=px(page[0]);c.height=px(page[1]);const x=c.getContext('2d',{alpha:false});x.fillStyle='white';x.fillRect(0,0,c.width,c.height);x.imageSmoothingEnabled=true;x.imageSmoothingQuality='high';return [c,x];}
 function paste(x,im,c,row,col){
@@ -304,14 +315,51 @@ window.stickerRenderFbs=async function(file,r,count,onPage,options={}){
  }
 };
 
+// Batch mode: decode one source and draw one full sheet at a time.
+async function stickerSeparateSheets(files,c,status){
+ const ipp=c.rows*c.cols,second=c.second?await loadImage($('stickerSecond').files[0]):null,errors=[];
+ for(const [p,file] of files.entries()){
+  let canvas=null;
+  try{
+   status.textContent='Лист '+(p+1)+' из '+files.length+' · '+file.name;
+   const im=await loadImage(file),page=canvasPage(),x=page[1];canvas=page[0];
+   for(let n=0;n<ipp;n++)paste(x,c.second&&n===ipp-1?second:im,c,Math.floor(n/c.cols),n%c.cols);
+   lines(x,c,canvas);
+   const width=canvas.width,height=canvas.height;
+   const b=await blob(canvas);
+   // Use a lightweight thumbnail; keep the exact 600 DPI PNG for saving.
+   const thumb=document.createElement('canvas');thumb.width=420;thumb.height=Math.round(420*height/width);
+   let previewBlob;
+   try{thumb.getContext('2d').drawImage(canvas,0,0,thumb.width,thumb.height);previewBlob=await new Promise(ok=>thumb.toBlob(ok,'image/jpeg',.84))}
+   finally{thumb.width=thumb.height=1}
+   const stem=String(file.name||'eskiz').replace(/\.[^.]+$/,'').replace(/[^\p{L}\p{N}_-]+/gu,'_').slice(0,65)||'eskiz';
+   const name=String(p+1).padStart(2,'0')+'_'+stem+'_A4.png',url=URL.createObjectURL(b),previewUrl=previewBlob?URL.createObjectURL(previewBlob):url;
+   const r={blob:b,name,url,previewUrl:previewBlob?previewUrl:null};results.push(r);
+   const item=document.createElement('div');item.className='panel';
+   const preview=document.createElement('img');preview.src=previewUrl;preview.loading='lazy';preview.alt='Лист '+(p+1)+' — '+file.name;preview.style='width:100%;height:auto;max-height:420px;object-fit:contain;background:white';
+   const caption=document.createElement('p');caption.textContent='Лист '+(p+1)+' · '+file.name+' · '+ipp+' наклеек · '+(b.size/1048576).toFixed(1)+' МБ · '+width+'×'+height+' px';
+   const button=document.createElement('button');button.textContent='Сохранить в галерею';button.className='primary';button.onclick=()=>saveResult(r);
+   item.append(preview,caption,button);$('stickerResults').append(item);
+  }catch(e){errors.push(file.name+': '+e.message)}
+  finally{if(canvas){canvas.width=canvas.height=1}}
+  await new Promise(ok=>setTimeout(ok,0));
+ }
+ $('stickerSaveAll').hidden=results.length<2;
+ status.textContent='Готово '+results.length+' из '+files.length+' листов А4 · '+results.length*ipp+' наклеек.'+(errors.length?' Ошибки: '+errors.join('; '):' Выберите сохранение нужных листов.');
+}
 window.stickerGenerate=async()=>{
 if(busy)return;
 const files=[...$('stickerFiles').files],c=cfg(),status=$('stickerStatus'),mixed=$('stickerMixed').checked;
+const separate=$('stickerSeparate').checked;
 if(!files.length){status.textContent='Выберите изображение.';return;}
+if(!mixed&&!separate&&!c.multiple&&files.length>1){status.textContent='Включите «Каждый эскиз на отдельном листе» или выберите один файл.';return;}
+if(separate&&files.length>30){status.textContent='Выберите до 30 эскизов за один запуск, чтобы не перегружать память телефона.';return;}
 if(c.second&&!mixed&&!$('stickerSecond').files.length){status.textContent='Загрузите второе изображение.';return;}
 if(c.tw>PAGE[0]||c.th>PAGE[1]){status.textContent='Выбранная сетка не помещается на А4.';return;}
 busy=true;$('stickerGenerate').disabled=true;clearResults();
+const locked=separate?['stickerFormat','stickerFiles','stickerSecond','stickerMixed','stickerSeparate','stickerClearButton'].map(id=>$(id)):[];const oldDisabled=locked.map(e=>e.disabled);locked.forEach(e=>e.disabled=true);
 try{
+if(separate){await stickerSeparateSheets(files,c,status);return;}
 status.textContent='Подготавливаем изображения…';
 const images=await Promise.all((mixed||c.multiple?files:[files[0]]).map(loadImage));
 const second=c.second&&!mixed?await loadImage($('stickerSecond').files[0]):null;
@@ -341,7 +389,7 @@ await new Promise(resolve=>setTimeout(resolve,0));
 $('stickerSaveAll').hidden=results.length<2;
 renderManual();
 status.textContent='Готово: '+results.length+' лист(ов). Выберите «Сохранить в галерею».';
-}catch(e){status.textContent='Ошибка: '+e.message;}finally{busy=false;$('stickerGenerate').disabled=false;}
+}catch(e){status.textContent='Ошибка: '+e.message;}finally{busy=false;$('stickerGenerate').disabled=false;locked.forEach((e,j)=>e.disabled=oldDisabled[j]);}
 };
 
 function renderManual(){
