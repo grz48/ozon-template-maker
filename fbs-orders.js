@@ -340,7 +340,7 @@ function layoutButton(parent,c,items,repeat=false){
   dlg.showModal();
   try{
    if(typeof window.stickerRenderFbs!=='function')throw Error('Обновите страницу для загрузки механизма раскладки');
-   let n=0;
+   let n=0;const dpi=smallDpi();
    for(const l of items){
     if(stopped||c!==ptClient())break;
     const source=await dbRead('images',key(c,l.p.offer_id));
@@ -349,11 +349,11 @@ function layoutButton(parent,c,items,repeat=false){
     await window.stickerRenderFbs(source,l.r,count,async(b,i)=>{
      if(stopped||c!==ptClient())throw Error('Раскладка остановлена');
      const url=URL.createObjectURL(b);urls.push(url);n++;
-     const box=E('div','',dlg);E('p',l.p.offer_id+' · лист '+i+' · '+l.r.sheet+' · '+l.r.paper,box);
+     const box=E('div','',dlg);E('p',l.p.offer_id+' · лист '+i+' · '+l.r.sheet+' · '+l.r.paper+' · '+dpi+' DPI',box);
      const im=E('img','',box);im.src=url;im.style='width:100%;max-height:420px;object-fit:contain;background:white';
      const a=E('a','Сохранить PNG',box);a.href=url;a.download=l.p.offer_id+'_'+l.post.posting_number+'_'+i+'.png';a.style='display:block;padding:12px;color:#b8afff';
-     status.textContent='Подготовлено листов: '+n;
-    });
+     status.textContent='Подготовлено листов: '+n+' · '+dpi+' DPI';
+    },{dpi});
    }
    if(!stopped)status.textContent='Готово: '+n+' листов. Статусы печати не изменены.';
   }catch(e){if(!stopped)status.textContent='Ошибка: '+e.message+' · готовые листы ниже, если есть.'}
@@ -368,7 +368,9 @@ function smallCut(c){const v=localStorage.getItem(smallCutKey(c));return ['white
 function smallGroups(c){return productionGroups(currentLines(c)).flatMap(g=>g.products).filter(g=>g.items.every(l=>smallRule(l.r))).sort((a,b)=>a.deadline-b.deadline||a.key.localeCompare(b.key))}
 function smallCurrent(c,g){if(c!==ptClient()||c!==viewClient||window.backupRestoring)return null;const p=smallGroups(c).find(x=>x.key===g.key);return p&&groupSnapshot(p.items)===groupSnapshot(g.items)?p:null}
 function smallScriptUrl(){const script=[...document.scripts].find(s=>s.src&&new URL(s.src).pathname.endsWith('/sticker-layout.js'));if(!script)throw Error('Модуль раскладки не найден');return script.src}
-function smallCacheKey(c,a,cut){return JSON.stringify([c,a,cut])}
+function smallDpi(){try{const d=Number(localStorage.getItem('fbsPrintDpi'));return [300,360,400,600].includes(d)?d:400}catch{return 400}}
+function smallCacheKey(c,a,cut,dpi=smallDpi()){return JSON.stringify([c,a,cut,dpi])}
+function smallPixels(dpi){return Math.trunc(210*(dpi/25.4))+'×'+Math.trunc(297*(dpi/25.4))}
 function smallTimed(label,fn,ms=20000){
  let timer;
  return Promise.race([Promise.resolve().then(fn),new Promise((ok,no)=>{timer=setTimeout(()=>no(Error(label+': превышено время ожидания. Повторите тест.')),ms)})]).finally(()=>clearTimeout(timer));
@@ -402,27 +404,27 @@ async function smallCacheTransaction(mode,k,v){
 const smallCacheRead=k=>smallCacheTransaction('readonly',k);
 const smallCacheWrite=(k,v)=>smallCacheTransaction('readwrite',k,v);
 function smallValidCache(v,hash,engine){return !!(v&&hash&&v.hash===hash&&v.engine===engine&&v.blob?.type==='image/png'&&v.blob.size>0&&typeof v.sheetSha==='string'&&/^[a-f0-9]{64}$/.test(v.sheetSha))}
-async function smallRender(source,r,cut,progress=()=>{}){
+async function smallRender(source,r,cut,progress=()=>{},dpi=smallDpi()){
  // Reuse the loaded layout engine directly, with an explicit built-in mode.
  // No iframe, no manual-tab controls or temporary overrides are touched.
  if(typeof window.stickerRenderFbs!=='function')throw Error('Механизм раскладки не загрузился');
  let result=null,callbacks=0,active=true,stage='Формирование листа';
  const report=msg=>{stage=msg;if(!active)throw Error('Подготовка остановлена');progress(msg)};
  try{
-  await smallTimed('Формирование PNG',()=>window.stickerRenderFbs(new File([source],'original',{type:source.type}),r,8,async(blob,i)=>{if(!active)throw Error('Подготовка остановлена');if(++callbacks!==1||i!==1)throw Error('Раскладка вернула лишний лист');result=blob},{cut,progress:report}),90000);
+  await smallTimed('Формирование PNG',()=>window.stickerRenderFbs(new File([source],'original',{type:source.type}),r,8,async(blob,i)=>{if(!active)throw Error('Подготовка остановлена');if(++callbacks!==1||i!==1)throw Error('Раскладка вернула лишний лист');result=blob},{cut,progress:report,dpi}),90000);
  }catch(e){throw Error(stage+' '+e.message)}finally{active=false}
  if(callbacks!==1||!result?.size||result.type!=='image/png')throw Error('Не получен печатный лист PNG');
  progress('Проверяем размеры готового PNG…');
- await smallCheckPng(result);
+ await smallCheckPng(result,dpi);
  return result;
 }
-async function smallCheckPng(blob){
+async function smallCheckPng(blob,dpi=smallDpi()){
  // Read IHDR instead of decoding a second 35-megapixel bitmap.
  const header=new Uint8Array(await smallTimed('Чтение заголовка PNG',()=>blob.slice(0,24).arrayBuffer()));
  const signature=[137,80,78,71,13,10,26,10];
  if(header.length!==24||signature.some((n,i)=>header[i]!==n)||String.fromCharCode(...header.slice(12,16))!=='IHDR')throw Error('Некорректный PNG');
  const d=new DataView(header.buffer);
- if(d.getUint32(16)!==Math.trunc(210*600/25.4)||d.getUint32(20)!==Math.trunc(297*600/25.4))throw Error('Неверные размеры листа А4');
+ if(d.getUint32(16)!==Math.trunc(210*(dpi/25.4))||d.getUint32(20)!==Math.trunc(297*(dpi/25.4)))throw Error('Неверные размеры листа А4');
 }
 async function smallReadOriginal(c,article){
  if(!c||c!==ptClient()||window.backupRestoring)throw Error('Магазин изменился или идёт восстановление');
@@ -438,15 +440,15 @@ async function smallGetOriginal(c,g){
  if(!smallCurrent(c,g))throw Error('Очередь изменилась');
  return o;
 }
-async function smallPrepareOriginal(c,o,r,cut,guard,progress=()=>{}){
+async function smallPrepareOriginal(c,o,r,cut,guard,progress=()=>{},dpi=smallDpi()){
  if(!smallRule(r)||!['white','black'].includes(cut))throw Error('Некорректное правило 10×7 или цвет линий');
- const {article,source,hash}=o,engine=smallScriptUrl(),k=smallCacheKey(c,article,cut);
+ const {article,source,hash}=o,engine=smallScriptUrl(),k=smallCacheKey(c,article,cut,dpi);
  guard();
  progress('Проверяем базу готовых листов…');
  let saved=await smallCacheRead(k),reused=smallValidCache(saved,hash,engine);
  if(reused){progress('Проверяем контрольную сумму готового PNG…');if(await smallTimed('Проверка контрольной суммы PNG',()=>originalHash(saved.blob))!==saved.sheetSha)reused=false;}
  if(!reused){
-  const blob=await smallRender(source,r,cut,progress);
+  const blob=await smallRender(source,r,cut,progress,dpi);
   guard();
   progress('Вычисляем контрольную сумму PNG…');
   saved={hash,engine,blob,sheetSha:await smallTimed('Контрольная сумма PNG',()=>originalHash(blob)),at:Date.now()};
@@ -458,38 +460,38 @@ async function smallPrepareOriginal(c,o,r,cut,guard,progress=()=>{}){
  guard();
  return {saved,reused};
 }
-async function smallPrepareOne(c,g,cut){
- const o=await smallGetOriginal(c,g),guard=()=>{if(!smallCurrent(c,g))throw Error('Очередь изменилась при подготовке')};
- return smallPrepareOriginal(c,o,g.items[0].r,cut,guard);
+async function smallPrepareOne(c,g,cut,dpi){
+ const o=await smallGetOriginal(c,g),guard=()=>{if(!smallCurrent(c,g)||smallDpi()!==dpi)throw Error('Очередь или DPI изменились при подготовке')};
+ return smallPrepareOriginal(c,o,g.items[0].r,cut,guard,undefined,dpi);
 }
 function smallSay(c,msg){smallMessageClient=c;smallMessage=msg;if(smallPanel&&c===viewClient)smallPanel.status.textContent=msg}
 async function smallRunGroups(c,groups,cut){
  if(smallRun||smallTestDialog||!fresh(c)||!['white','black'].includes(cut)||cut!==smallCut(c)||!groups.length)return;
- const job={c,cut,cancel:false};smallRun=job;let made=0,reused=0,errors=[];
+ const dpi=smallDpi(),job={c,cut,dpi,cancel:false};smallRun=job;let made=0,reused=0,errors=[];
  smallSay(c,'Подготовка: 0 / '+groups.length);showSmallQueue();
  try{
   for(const g of groups){
-   if(job.cancel||c!==viewClient||c!==ptClient()||smallCut(c)!==cut||window.backupRestoring)break;
+   if(job.cancel||c!==viewClient||c!==ptClient()||smallCut(c)!==cut||smallDpi()!==dpi||window.backupRestoring)break;
    const article=g.items[0].p.offer_id;smallSay(c,'Подготовка '+article+' · '+(made+reused+errors.length+1)+' / '+groups.length);
-   try{if(!smallCurrent(c,g))throw Error('Заказы изменились');const r=await smallPrepareOne(c,g,cut);if(r.reused)reused++;else made++}catch(e){errors.push(article+': '+e.message)}
+   try{if(!smallCurrent(c,g))throw Error('Заказы изменились');const r=await smallPrepareOne(c,g,cut,dpi);if(r.reused)reused++;else made++}catch(e){errors.push(article+': '+e.message)}
   }
  }finally{
   smallRun=null;smallSay(c,'Новых листов: '+made+' · Из сохранённых: '+reused+(job.cancel?' · Остановлено':'')+(errors.length?' · Ошибок: '+errors.length+' — '+errors.join('; '):'')+'. Печатные статусы не изменены.');showSmallQueue();
  }
 }
 async function smallOpen(c,g,cut){
- try{
+ const dpi=smallDpi();try{
   if(smallRun||!fresh(c)||cut!==smallCut(c)||!smallCurrent(c,g))throw Error('Обновите заказы и выберите актуальную партию');
-  const {article,hash}=await smallGetOriginal(c,g),v=await smallCacheRead(smallCacheKey(c,article,cut));
+  const {article,hash}=await smallGetOriginal(c,g),v=await smallCacheRead(smallCacheKey(c,article,cut,dpi));
   if(!smallValidCache(v,hash,smallScriptUrl())||await originalHash(v.blob)!==v.sheetSha)throw Error('Лист отсутствует или устарел. Подготовьте его заново.');
-  if(!fresh(c)||cut!==smallCut(c)||!smallCurrent(c,g))throw Error('Очередь изменилась');
+  await smallCheckPng(v.blob,dpi);if(!fresh(c)||cut!==smallCut(c)||smallDpi()!==dpi||!smallCurrent(c,g))throw Error('Очередь или DPI изменились');
   const dlg=E('dialog','',document.body);dlg.style='width:min(92vw,720px);max-height:85vh;overflow:auto;background:#20232e;color:#eef0fa;border:1px solid #555;border-radius:12px;padding:16px';
   const url=URL.createObjectURL(v.blob);dlg.addEventListener('close',()=>{URL.revokeObjectURL(url);dlg.remove()},{once:true});
-  B(dlg,'Закрыть',()=>dlg.close());E('h3','Готовый лист А4 · '+article,dlg);
+  B(dlg,'Закрыть',()=>dlg.close());E('h3','Готовый лист А4 · '+article+' · '+dpi+' DPI',dlg);
   E('p',g.units+' комплектов · '+g.pieces+' наклеек · '+g.sheets+' копий одного листа',dlg);
   const im=E('img','',dlg);im.src=url;im.style='width:100%;max-height:420px;object-fit:contain;background:white';
   const b=B(dlg,'Скачать PNG · '+g.sheets+' копий',async()=>{
-   try{b.disabled=true;if(!fresh(c)||cut!==smallCut(c)||!smallCurrent(c,g))throw Error('Очередь изменилась. Откройте актуальный лист.');const now=await smallGetOriginal(c,g);if(now.hash!==hash||!fresh(c)||cut!==smallCut(c)||!smallCurrent(c,g)||!dlg.open)throw Error('Оригинал или очередь изменились');const a=E('a','');a.href=url;a.download='FBS_'+article.replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,'_')+'_A4_копий-'+g.sheets+'_'+cut+'.png';a.click()}catch(e){msg.textContent=e.message}finally{b.disabled=false}
+   try{b.disabled=true;if(!fresh(c)||cut!==smallCut(c)||smallDpi()!==dpi||!smallCurrent(c,g))throw Error('Очередь изменилась. Откройте актуальный лист.');const now=await smallGetOriginal(c,g);if(now.hash!==hash||!fresh(c)||cut!==smallCut(c)||smallDpi()!==dpi||!smallCurrent(c,g)||!dlg.open)throw Error('Оригинал или очередь изменились');const a=E('a','');a.href=url;a.download='FBS_'+article.replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,'_')+'_A4_копий-'+g.sheets+'_'+cut+'_'+dpi+'dpi.png';a.click()}catch(e){msg.textContent=e.message}finally{b.disabled=false}
   });
   const msg=E('p','Печать вручную. В программе принтера укажите '+g.sheets+' копий.',dlg);
   E('h4','Распределение по отправлениям',dlg);
@@ -516,11 +518,11 @@ async function smallTestOpen(){
  const c=ptClient();if(!c){smallSay(viewClient,'Выберите магазин в настройках.');return}
  if(window.backupRestoring){smallSay(viewClient,'Идёт восстановление резервной копии.');return}
  const dlg=E('dialog','',document.body);smallTestDialog=dlg;dlg.style='box-sizing:border-box;width:min(92vw,720px);max-width:92vw;max-height:88dvh;overflow:auto;background:#20232e;color:#eef0fa;border:1px solid #555;border-radius:12px;padding:16px;overflow-wrap:anywhere';
- let url='',last=null;
+ const dpi=smallDpi();let url='',last=null;
  const close=B(dlg,'Закрыть',()=>{if(!smallTestBusy)dlg.close()});
  dlg.addEventListener('cancel',e=>{if(smallTestBusy)e.preventDefault()});
  dlg.addEventListener('close',()=>{if(url)URL.revokeObjectURL(url);smallTestDialog=null;dlg.remove();showSmallQueue()},{once:true});
- E('h3','Тестовая раскладка по артикулу · 10×7',dlg);
+ E('h3','Тестовая раскладка по артикулу · 10×7',dlg);E('small',dpi+' DPI · '+smallPixels(dpi)+' px',dlg);
  E('p','Проверяем один выбранный артикул без настоящего заказа. Для одинаковых наклеек создаётся один PNG листа А4 на 8 штук, а количество копий рассчитывается отдельно. Тест не меняет остатки или отметки печати.',dlg);
  const sourceCount=E('p','Загружаем список оригиналов…',dlg);
  const recent=addField(dlg,'Недавние сохранённые оригиналы','select',[['','Выберите товар или введите артикул ниже']]);
@@ -547,21 +549,21 @@ async function smallTestOpen(){
    const r=smallTestRule(c,o.meta),p=smallTestPlan(qty.value,r);const ruleSnapshot=JSON.stringify(r);
    plan.textContent=p.units+' компл. = '+p.pieces+' наклеек = '+p.sheets+' листов А4 (по 8 наклеек).';
    status.textContent='Подготавливаем PNG одного листа А4…';
-   const prepared=await smallPrepareOriginal(c,o,r,color,guard,msg=>{guard();status.textContent=msg});
+   const prepared=await smallPrepareOriginal(c,o,r,color,guard,msg=>{guard();status.textContent=msg},dpi);
    status.textContent='Проверяем сохранённый PNG и исходник…';
    const now=await smallTimed('Повторная проверка оригинала',()=>smallReadOriginal(c,a));guard();
    if(now.hash!==o.hash||JSON.stringify(smallTestRule(c,now.meta))!==ruleSnapshot)throw Error('Исходник или правило изменились. Повторите тест.');
-   await smallCheckPng(prepared.saved.blob);
+   await smallCheckPng(prepared.saved.blob,dpi);
    guard();url=URL.createObjectURL(prepared.saved.blob);preview.src=url;preview.hidden=false;
    last={a,hash:o.hash,ruleSnapshot,color,p,blob:prepared.saved.blob};
    status.textContent='✓ Тест пройден: оригинал найден, правило верно, PNG сохранён и проверен'+(prepared.reused?' (использован готовый лист).':'.');
-   result.textContent='Готов один PNG А4 · 4960×7015 px · 8 наклеек на листе. При печати укажите '+p.sheets+' копий. Ничего не отправлено на Ozon и не напечатано.';
+   result.textContent='Готов один PNG А4 · '+dpi+' DPI · '+smallPixels(dpi)+' px · 8 наклеек на листе. При печати укажите '+p.sheets+' копий. Ничего не отправлено на Ozon и не напечатано.';
   }catch(e){status.textContent='Тест остановлен: '+e.message;reset()}finally{lock(false)}
  }
  const run=B(dlg,'Запустить тест',runTest);
  const download=B(dlg,'Скачать тестовый PNG',async()=>{
   if(!last||smallTestBusy)return;const v=last;lock(true);
-  try{guard();const o=await smallReadOriginal(c,v.a);guard();if(o.hash!==v.hash||JSON.stringify(smallTestRule(c,o.meta))!==v.ruleSnapshot||last!==v)throw Error('Исходник или правило изменились. Запустите тест снова');const a=E('a','');a.href=url;a.download='TEST_'+v.a.replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,'_')+'_A4_копий-'+v.p.sheets+'_'+v.color+'.png';a.click()}catch(e){status.textContent=e.message;reset()}finally{lock(false)}
+  try{guard();const o=await smallReadOriginal(c,v.a);guard();if(o.hash!==v.hash||JSON.stringify(smallTestRule(c,o.meta))!==v.ruleSnapshot||last!==v)throw Error('Исходник или правило изменились. Запустите тест снова');const a=E('a','');a.href=url;a.download='TEST_'+v.a.replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,'_')+'_A4_копий-'+v.p.sheets+'_'+v.color+'_'+dpi+'dpi.png';a.click()}catch(e){status.textContent=e.message;reset()}finally{lock(false)}
  });download.disabled=true;
  recent.onchange=()=>{article.value=recent.value;reset();status.textContent='Готово к тесту'};
  for(const f of [article,qty,cut])f.oninput=()=>{reset();status.textContent='Готово к тесту'};
@@ -590,12 +592,12 @@ async function smallMultiOpen(){
  const c=ptClient();if(!c){smallSay(viewClient,'Выберите магазин.');return}
  if(window.backupRestoring){smallSay(viewClient,'Идёт восстановление резервной копии.');return}
  const dlg=E('dialog','',document.body);smallTestDialog=dlg;dlg.style='box-sizing:border-box;width:min(92vw,720px);max-width:92vw;max-height:88dvh;overflow:auto;background:#20232e;color:#eef0fa;border:1px solid #555;border-radius:12px;padding:16px;overflow-wrap:anywhere';
- let entries=[],rows=[],urls=[],loading=true,finished=[],previewUrl='',previewArticle='';
+ const dpi=smallDpi();let entries=[],rows=[],urls=[],loading=true,finished=[],previewUrl='',previewArticle='';
  const close=B(dlg,'Закрыть',()=>{if(!smallTestBusy)dlg.close()});
  function clearPreview(){if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl='';previewArticle='';previewBox.replaceChildren()}
  dlg.addEventListener('cancel',e=>{if(smallTestBusy)e.preventDefault()});
  dlg.addEventListener('close',()=>{clearPreview();for(const u of urls)URL.revokeObjectURL(u);urls=[];smallTestDialog=null;dlg.remove();showSmallQueue()},{once:true});
- E('h3','Тестовый заказ · несколько товаров 10×7',dlg);
+ E('h3','Тестовый заказ · несколько товаров 10×7',dlg);E('small',dpi+' DPI · '+smallPixels(dpi)+' px',dlg);
  E('p','Имитация одного заказа FBS. Выберите товары и количество комплектов. Реальный заказ не создаётся; остатки и статусы печати не изменяются.',dlg);
  const count=E('p','Загружаем оригиналы…',dlg);
  const fields=E('div','',dlg);
@@ -625,9 +627,9 @@ async function smallMultiOpen(){
   guard();if(!finished.includes(v))throw Error('Запустите тест снова');
   const o=await smallTimed('Чтение оригинала',()=>smallReadOriginal(c,v.a));guard();
   if(o.hash!==v.hash||JSON.stringify(smallTestRule(c,o.meta))!==v.ruleSnapshot)throw Error('Оригинал или правило изменились. Повторите тест.');
-  const saved=await smallCacheRead(smallCacheKey(c,v.a,v.color));
+  const saved=await smallCacheRead(smallCacheKey(c,v.a,v.color,dpi));
   if(!smallValidCache(saved,v.hash,smallScriptUrl())||saved.sheetSha!==v.sheetSha||await smallTimed('Проверка PNG',()=>originalHash(saved.blob))!==v.sheetSha)throw Error('Готовый PNG отсутствует или изменился. Повторите тест.');
-  await smallCheckPng(saved.blob);guard();return saved.blob;
+  await smallCheckPng(saved.blob,dpi);guard();return saved.blob;
  }
  function showResult(v,parent){
   E('p','✓ Готов PNG · '+v.p.sheets+' копий А4'+(v.reused?' · из сохранённых':''),parent);
@@ -637,7 +639,7 @@ async function smallMultiOpen(){
   });
   B(parent,'Скачать PNG · '+v.p.sheets+' копий',async()=>{
    if(smallTestBusy)return;lock(true);
-   try{const blob=await checkedResult(v),u=URL.createObjectURL(blob);urls.push(u);const a=E('a','');a.href=u;a.download='TEST_'+v.a.replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,'_')+'_A4_копий-'+v.p.sheets+'_'+v.color+'.png';a.click();setTimeout(()=>{URL.revokeObjectURL(u);urls=urls.filter(x=>x!==u)},30000)}catch(e){status.textContent=e.message}finally{lock(false)}
+   try{const blob=await checkedResult(v),u=URL.createObjectURL(blob);urls.push(u);const a=E('a','');a.href=u;a.download='TEST_'+v.a.replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,'_')+'_A4_копий-'+v.p.sheets+'_'+v.color+'_'+dpi+'dpi.png';a.click();setTimeout(()=>{URL.revokeObjectURL(u);urls=urls.filter(x=>x!==u)},30000)}catch(e){status.textContent=e.message}finally{lock(false)}
   });
  }
  async function runTest(){
@@ -666,10 +668,10 @@ async function smallMultiOpen(){
     try{
      const o=await smallTimed('Чтение оригинала',()=>smallReadOriginal(c,a));guard();
      if(o.hash!==meta.hash||JSON.stringify(smallTestRule(c,o.meta))!==ruleSnapshot)throw Error('Оригинал или правило изменились');
-     const p=await smallPrepareOriginal(c,o,r,color,guard,msg=>{guard();message.textContent=msg;status.textContent='Артикул '+(idx+1)+' из '+groups.length+': '+msg});
+     const p=await smallPrepareOriginal(c,o,r,color,guard,msg=>{guard();message.textContent=msg;status.textContent='Артикул '+(idx+1)+' из '+groups.length+': '+msg},dpi);
      const now=await smallTimed('Проверка оригинала',()=>smallReadOriginal(c,a));guard();
      if(now.hash!==meta.hash||JSON.stringify(smallTestRule(c,now.meta))!==ruleSnapshot)throw Error('Оригинал или правило изменились');
-     await smallCheckPng(p.saved.blob);guard();
+     await smallCheckPng(p.saved.blob,dpi);guard();
      const v={a,hash:meta.hash,ruleSnapshot,color,p:{units:g.units,pieces:g.pieces,sheets:g.sheets},sheetSha:p.saved.sheetSha,reused:p.reused};
      finished.push(v);message.remove();showResult(v,card);
     }catch(e){guard();failed++;message.textContent='Ошибка: '+e.message}
@@ -703,6 +705,7 @@ function ensureSmallPanel(){
  smallPanel={panel,count,status,body,test,multi};return smallPanel;
 }
 function showSmallQueue(){
+ const dpi=smallDpi();$('fbsPrintDpi').value=String(dpi);$('fbsPrintDpi').disabled=!!smallRun||!!smallTestDialog;
  const ui=ensureSmallPanel(),c=viewClient,cut=smallCut(c),groups=smallGroups(c),lines=currentLines(c),unconfigured=lines.filter(l=>l.left&&!l.ready);
  ui.body.replaceChildren();ui.test.disabled=ui.multi.disabled=!!smallRun||!!smallTestDialog;ui.status.textContent=smallMessageClient===c?smallMessage:'';
  ui.count.textContent=groups.length+' партий · '+sum(groups,g=>g.units)+' компл. · '+sum(groups,g=>g.sheets)+' листов А4'+(smallRun?' · подготовка…':'');
@@ -723,11 +726,11 @@ function showSmallQueue(){
   const open=B(actions,'Открыть готовый лист',()=>smallOpen(c,g,cut));open.disabled=true;
   const mark=B(actions,'Отметить партию напечатанной',()=>markGroupPrinted(c,g));mark.disabled=!!smallRun;
   const detail=E('details','',row);E('summary','Отправления: '+new Set(g.items.map(x=>x.post.posting_number)).size,detail);for(const x of g.items)E('small',x.post.posting_number+' · '+x.left+' компл. · '+x.plan.sheets+' листов',detail);
-  if(cut)smallCacheRead(smallCacheKey(c,article,cut)).then(async v=>{
-   if(!tag.isConnected||c!==viewClient||cut!==smallCut(c))return;
+  if(cut)smallCacheRead(smallCacheKey(c,article,cut,dpi)).then(async v=>{
+   if(!tag.isConnected||c!==viewClient||cut!==smallCut(c)||dpi!==smallDpi())return;
    let hash=l.m.sha256;if(!hash&&v){const source=await dbRead('images',key(c,article));if(source)hash=await originalHash(source)}
-   if(!tag.isConnected||c!==viewClient||cut!==smallCut(c))return;
-   const ready=smallValidCache(v,hash,smallScriptUrl());tag.textContent=ready?'Лист сохранён · '+(cut==='white'?'белые':'чёрные')+' линии':'Лист ещё не подготовлен';open.disabled=!ready||!!smallRun;
+   if(!tag.isConnected||c!==viewClient||cut!==smallCut(c)||dpi!==smallDpi())return;
+   const ready=smallValidCache(v,hash,smallScriptUrl());tag.textContent=ready?'Лист сохранён · '+dpi+' DPI · '+(cut==='white'?'белые':'чёрные')+' линии':'Лист ещё не подготовлен';open.disabled=!ready||!!smallRun;
    if(ready)prepare.textContent='Проверить / использовать лист';
   }).catch(e=>{if(tag.isConnected)tag.textContent='Не удалось проверить лист: '+e.message});
  }
@@ -782,6 +785,7 @@ async function sync(manual=false){
 }
 window.fbsOpen=()=>{changeClient();show();refreshRegistry(viewClient).then(show).catch(e=>setStatus('База оригиналов: '+e.message));sync(true)};
 window.fbsRefresh=()=>sync(true);
+$('fbsPrintDpi').value=String(smallDpi());$('fbsPrintDpi').onchange=()=>{if(smallRun||smallTestDialog){$('fbsPrintDpi').value=String(smallDpi());return}try{localStorage.setItem('fbsPrintDpi',String(Number($('fbsPrintDpi').value)));scheduleAutoBackup();smallSay(viewClient,'Разрешение изменено. Подготовьте листы заново.')}catch(e){setStatus(e.message)}showSmallQueue()};
 $('fbsFilter').onchange=show;$('fbsSearch').oninput=show;$('fbsDays').onchange=()=>sync(true);
 $('fbsAuto').checked=localStorage.getItem('fbsAuto')!=='0';$('fbsAuto').onchange=()=>{localStorage.setItem('fbsAuto',$('fbsAuto').checked?'1':'0');scheduleAutoBackup();if($('fbsAuto').checked)sync(true)};
 setInterval(()=>{if($('fbsAuto').checked&&!document.hidden&&ptClient()&&$('sellerToken').value.trim())sync()},60000);
