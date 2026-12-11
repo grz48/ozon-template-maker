@@ -1,7 +1,10 @@
 /* Sticker sheet layout: browser-only port of the user's Telegram/Pillow workflow. */
 (()=>{
 'use strict';
-const DPI=600, PAGE=[210,297], MM=DPI/25.4;
+const PAGE=[210,297], DEFAULT_DPI=400, DPI_VALUES=[300,360,400,600];
+function validDpi(value){return DPI_VALUES.includes(Number(value))?Number(value):DEFAULT_DPI}
+function readDpi(key){try{return validDpi(localStorage.getItem(key))}catch{return DEFAULT_DPI}}
+function manualDpi(){return readDpi('stickerPrintDpi')}
 const modes=[
 ['66×91 мм',66,91,3,3,2,.1],
 ['67×96 мм',67,96,3,3,2,.1],
@@ -19,7 +22,7 @@ const modes=[
 ];
 const $=id=>document.getElementById(id);
 let results=[],busy=false,cutOverrides={},cutUnlocked=null,mixedCounts=[],manualState=null,selectedSlot=null;
-const px=mm=>Math.trunc(mm*MM);
+const px=(mm,dpi=DEFAULT_DPI)=>Math.trunc(mm*(dpi/25.4));
 const ORIGINAL_MODE_COUNT=modes.length;
 const CUSTOM_STORE_KEY='stickerCustomModes:v1';
 let customModes=[],editingCustomId=null;
@@ -160,10 +163,12 @@ let rows=rr,cols=cc;
 if(!rows){cols=Math.floor((PAGE[0]-2*min+(index>=ORIGINAL_MODE_COUNT?spacing:0))/(w+spacing));rows=Math.floor((PAGE[1]-2*min+(index>=ORIGINAL_MODE_COUNT?spacing:0))/(h+spacing));}
 const tw=cols*w+(cols-1)*spacing,th=rows*h+(rows-1)*spacing;
 const border=Math.max(min,Math.min((PAGE[0]-tw)/2,(PAGE[1]-th)/2));
-const override=cutOverrides[index],custom=index>=ORIGINAL_MODE_COUNT;return {title,w,h,rows,cols,border,spacing,line:override?.line??line,thickness:override?.thickness??thickness,rotate,tw,th,custom,borderX:custom?(PAGE[0]-tw)/2:border,borderY:custom?(PAGE[1]-th)/2:border,second:line==='second',multiple:line==='multiple'};
+const override=cutOverrides[index],custom=index>=ORIGINAL_MODE_COUNT;return {title,w,h,rows,cols,border,spacing,dpi:manualDpi(),line:override?.line??line,thickness:override?.thickness??thickness,rotate,tw,th,custom,borderX:custom?(PAGE[0]-tw)/2:border,borderY:custom?(PAGE[1]-th)/2:border,second:line==='second',multiple:line==='multiple'};
 }
 function info(c){return c.rows+' × '+c.cols+' = '+(c.rows*c.cols)+' наклеек на листе · '+c.w+'×'+c.h+' мм'+(c.custom?' · '+(c.line==='black'?'чёрная линия '+c.thickness+' мм':'белый промежуток '+c.spacing+' мм'):'');}
-window.stickerChanged=()=>{
+function stickerDpiUi(){const dpi=manualDpi();$('stickerDpi').value=String(dpi);$('stickerDpiInfo').textContent=px(210,dpi)+' × '+px(297,dpi)+' px · А4'}
+window.stickerDpiChanged=()=>{if(busy){stickerDpiUi();return}try{localStorage.setItem('stickerPrintDpi',String(validDpi($('stickerDpi').value)));if(typeof scheduleAutoBackup==='function')scheduleAutoBackup();$('stickerStatus').textContent='Разрешение изменено. Уже готовые листы не изменены; для нового качества создайте их заново.'}catch(e){$('stickerStatus').textContent=e.message}stickerDpiUi()};
+window.stickerChanged=()=>{stickerDpiUi();
 const index=Number($('stickerFormat').value)||0;if(cutUnlocked!==index)cutUnlocked=null;const c=cfg();const selected=customModeSelected();if(editingCustomId&&editingCustomId!==selected?.id){editingCustomId=null;$('stickerCancelCustom').hidden=true;$('stickerCustomMessage').textContent='Редактирование предыдущего режима отменено.';}$('stickerModeInfo').textContent=info(c);if(!$('stickerMixed').checked){$('stickerManual').hidden=true;$('stickerManual').open=false;}$('stickerSecondWrap').hidden=$('stickerMixed').checked||!c.second;
 stickerInputMode(c);stickerLineUi();stickerCustomButtons();
 };
@@ -246,25 +251,41 @@ $('stickerThumbs').append(tile);
 function clearResults(){manualState=null;selectedSlot=null;$('stickerManual').hidden=true;$('stickerManualPages').replaceChildren();for(const r of results){URL.revokeObjectURL(r.url);if(r.previewUrl)URL.revokeObjectURL(r.previewUrl)}results=[];$('stickerResults').replaceChildren();$('stickerShareStatus').textContent='';stickerBatchSaveUi();}
 window.stickerClear=()=>{if(busy)return;clearResults();stickerClearThumbs();mixedCounts=[];$('stickerFiles').value='';$('stickerSecond').value='';$('stickerStatus').textContent='';stickerChanged();};
 function loadImage(file){return new Promise((resolve,reject)=>{const url=URL.createObjectURL(file),im=new Image();im.onload=()=>{URL.revokeObjectURL(url);resolve(im)};im.onerror=()=>{URL.revokeObjectURL(url);reject(Error('Не удалось открыть '+file.name))};im.src=url;});}
-function canvasPage(page=PAGE){const c=document.createElement('canvas');c.width=px(page[0]);c.height=px(page[1]);const x=c.getContext('2d',{alpha:false});x.fillStyle='white';x.fillRect(0,0,c.width,c.height);x.imageSmoothingEnabled=true;x.imageSmoothingQuality='high';return [c,x];}
+function canvasPage(page=PAGE,dpi=DEFAULT_DPI){const c=document.createElement('canvas');c.width=px(page[0],dpi);c.height=px(page[1],dpi);const x=c.getContext('2d',{alpha:false});x.fillStyle='white';x.fillRect(0,0,c.width,c.height);x.imageSmoothingEnabled=true;x.imageSmoothingQuality='high';return [c,x];}
 function paste(x,im,c,row,col){
-const iw=px(c.w),ih=px(c.h),gap=px(c.spacing),borderX=px(c.borderX??c.border),borderY=px(c.borderY??c.border),left=borderX+col*(iw+gap),top=borderY+row*(ih+gap);
+const p=mm=>px(mm,c.dpi),iw=p(c.w),ih=p(c.h),gap=p(c.spacing),borderX=p(c.borderX??c.border),borderY=p(c.borderY??c.border),left=borderX+col*(iw+gap),top=borderY+row*(ih+gap);
 if(c.rotate){x.save();x.translate(left+iw/2,top+ih/2);x.rotate(c.rotate*Math.PI/180);x.drawImage(im,-ih/2,-iw/2,ih,iw);x.restore();}
 else x.drawImage(im,left,top,iw,ih);
 }
 function lines(x,c,canvas){
 if(!c.thickness)return;
-const iw=px(c.w),ih=px(c.h),gap=px(c.spacing),b=px(c.border);
-const thick=Math.max(1,Math.round(c.thickness*MM));
+const p=mm=>px(mm,c.dpi),iw=p(c.w),ih=p(c.h),gap=p(c.spacing),b=p(c.border);
+const thick=Math.max(1,Math.round(c.thickness*c.dpi/25.4));
 x.fillStyle=c.line;
-if(c.custom){const x0=px(c.borderX),y0=px(c.borderY),gridW=c.cols*iw+(c.cols-1)*gap,gridH=c.rows*ih+(c.rows-1)*gap;
+if(c.custom){const x0=p(c.borderX),y0=p(c.borderY),gridW=c.cols*iw+(c.cols-1)*gap,gridH=c.rows*ih+(c.rows-1)*gap;
 for(let col=0;col<=c.cols;col++)x.fillRect(x0+col*(iw+gap),y0,thick,gridH);
 for(let row=0;row<=c.rows;row++)x.fillRect(x0,y0+row*(ih+gap),gridW,thick);
 return;}
 for(let col=0;col<=c.cols;col++){const xx=b+col*(iw+gap);x.fillRect(xx,b,thick,canvas.height-2*b);}
 for(let row=0;row<=c.rows;row++){const yy=b+row*(ih+gap);x.fillRect(b,yy,canvas.width-2*b,thick);}
 }
-function blob(c){return new Promise((resolve,reject)=>c.toBlob(b=>b?resolve(b):reject(Error('Не удалось создать PNG')),'image/png'));}
+// Write actual print density to the PNG pHYs chunk without re-encoding pixels.
+function pngCrc(bytes){let crc=0xffffffff;for(const b of bytes){crc^=b;for(let j=0;j<8;j++)crc=(crc>>>1)^((crc&1)?0xedb88320:0)}return (crc^0xffffffff)>>>0}
+async function pngDensity(source,dpi){
+ const chunk=new Uint8Array(21),v=new DataView(chunk.buffer),ppm=Math.round(dpi/0.0254);
+ v.setUint32(0,9);chunk.set([112,72,89,115],4);v.setUint32(8,ppm);v.setUint32(12,ppm);chunk[16]=1;v.setUint32(17,pngCrc(chunk.subarray(4,17)));
+ const parts=[source.slice(0,8)];let pos=8,inserted=false;
+ while(pos+8<=source.size){
+  const h=new DataView(await source.slice(pos,pos+8).arrayBuffer()),n=h.getUint32(0),type=h.getUint32(4),end=pos+12+n;
+  if(end>source.size)throw Error('Повреждён PNG');
+  if(type===0x49444154){if(!inserted)throw Error('Нет заголовка PNG');parts.push(source.slice(pos));return new Blob(parts,{type:'image/png'})}
+  if(type!==0x70485973)parts.push(source.slice(pos,end));
+  if(type===0x49484452){parts.push(chunk);inserted=true}
+  pos=end;
+ }
+ throw Error('Нет данных PNG');
+}
+async function blob(c,dpi){const b=await new Promise((resolve,reject)=>c.toBlob(b=>b?resolve(b):reject(Error('Не удалось создать PNG')),'image/png'));return pngDensity(b,dpi)}
 function downloadSticker(r){const a=document.createElement('a');a.href=r.url;a.download=r.name;document.body.append(a);a.click();a.remove()}
 async function saveResult(r){
  if(busy)return;
@@ -331,7 +352,7 @@ window.stickerDownloadAll=async()=>{
 // FBS uses the same rendering primitives without changing the layout tab.
 window.stickerRenderFbs=async function(file,r,count,onPage,options={}){
  const report=typeof options.progress==='function'?options.progress:()=>{};
- const fixed=options.cut!==undefined;
+ const dpi=validDpi(options.dpi),fixed=options.cut!==undefined;
  if(fixed&&!['white','black'].includes(options.cut))throw Error('Некорректный цвет линий FBS');
  const dims={A3:[297,420],A4:[210,297],A5:[148,210],'10×15':[100,150]}[r.sheet];
  if(!dims||!Number.isSafeInteger(count)||count<1)throw Error('Неподдерживаемый формат или количество');
@@ -353,17 +374,18 @@ window.stickerRenderFbs=async function(file,r,count,onPage,options={}){
   const custom=i>=ORIGINAL_MODE_COUNT,override=fixed?undefined:cutOverrides[i];
   c={w:iw,h:ih,rows,cols,spacing,border,borderX:custom?(210-tw)/2:border,borderY:custom?(297-th)/2:border,custom,line:override?.line??line,thickness:override?.thickness??thickness,rotate};
  }
+ c.dpi=dpi;
  report('Декодируем оригинал…');
  const im=await loadImage(file);
  for(let offset=0;offset<count;offset+=cap){
   report('Размещаем наклейки на листе А4…');
-  const [canvas,x]=canvasPage(page);
+  const [canvas,x]=canvasPage(page,dpi);
   let b;
   try{
    for(let n=0;n<Math.min(cap,count-offset);n++)paste(x,im,c,Math.floor(n/c.cols),n%c.cols);
    lines(x,c,canvas);
    report('Кодируем лист в PNG…');
-   b=await blob(canvas);
+   b=await blob(canvas,dpi);
   }finally{canvas.width=1;canvas.height=1;}
   await onPage(b,Math.floor(offset/cap)+1);
  }
@@ -376,12 +398,12 @@ async function stickerSeparateSheets(files,c,status){
   let canvas=null;
   try{
    status.textContent='Лист '+(p+1)+' из '+files.length+' · '+file.name;
-   const im=await loadImage(file),page=canvasPage(),x=page[1];canvas=page[0];
+   const im=await loadImage(file),page=canvasPage(PAGE,c.dpi),x=page[1];canvas=page[0];
    for(let n=0;n<ipp;n++)paste(x,c.second&&n===ipp-1?second:im,c,Math.floor(n/c.cols),n%c.cols);
    lines(x,c,canvas);
    const width=canvas.width,height=canvas.height;
-   const b=await blob(canvas);
-   // Use a lightweight thumbnail; keep the exact 600 DPI PNG for saving.
+   const b=await blob(canvas,c.dpi);
+   // Use a lightweight thumbnail; keep the full-resolution PNG for saving.
    const thumb=document.createElement('canvas');thumb.width=420;thumb.height=Math.round(420*height/width);
    let previewBlob;
    try{thumb.getContext('2d').drawImage(canvas,0,0,thumb.width,thumb.height);previewBlob=await new Promise(ok=>thumb.toBlob(ok,'image/jpeg',.84))}
@@ -391,7 +413,7 @@ async function stickerSeparateSheets(files,c,status){
    const r={blob:b,name,url,previewUrl:previewBlob?previewUrl:null};results.push(r);
    const item=document.createElement('div');item.className='panel';
    const preview=document.createElement('img');preview.src=previewUrl;preview.loading='lazy';preview.alt='Лист '+(p+1)+' — '+file.name;preview.style='width:100%;height:auto;max-height:420px;object-fit:contain;background:white';
-   const caption=document.createElement('p');caption.textContent='Лист '+(p+1)+' · '+file.name+' · '+ipp+' наклеек · '+(b.size/1048576).toFixed(1)+' МБ · '+width+'×'+height+' px';
+   const caption=document.createElement('p');caption.textContent='Лист '+(p+1)+' · '+file.name+' · '+ipp+' наклеек · '+(b.size/1048576).toFixed(1)+' МБ · '+width+'×'+height+' px · '+c.dpi+' DPI';
    const button=document.createElement('button');button.textContent='Передать лист';button.className='primary';button.onclick=()=>saveResult(r);const dl=document.createElement('button');dl.textContent='Скачать PNG';dl.onclick=()=>{if(!busy)downloadSticker(r)};
    item.append(preview,caption,button,dl);$('stickerResults').append(item);
   }catch(e){errors.push(file.name+': '+e.message)}
@@ -411,7 +433,7 @@ if(separate&&files.length>30){status.textContent='Выберите до 30 эс�
 if(c.second&&!mixed&&!$('stickerSecond').files.length){status.textContent='Загрузите второе изображение.';return;}
 if(c.tw>PAGE[0]||c.th>PAGE[1]){status.textContent='Выбранная сетка не помещается на А4.';return;}
 busy=true;$('stickerGenerate').disabled=true;clearResults();
-const locked=separate?['stickerFormat','stickerFiles','stickerSecond','stickerMixed','stickerSeparate','stickerClearButton'].map(id=>$(id)):[];const oldDisabled=locked.map(e=>e.disabled);locked.forEach(e=>e.disabled=true);
+const locked=separate?['stickerFormat','stickerFiles','stickerSecond','stickerMixed','stickerSeparate','stickerClearButton','stickerDpi'].map(id=>$(id)):[];const oldDisabled=locked.map(e=>e.disabled);locked.forEach(e=>e.disabled=true);
 try{
 if(separate){await stickerSeparateSheets(files,c,status);return;}
 status.textContent='Подготавливаем изображения…';
@@ -424,18 +446,18 @@ const slots=Array.from({length:pages*ipp},(_,i)=>mixed||c.multiple?(sequence[i]|
 manualState={slots,original:slots.slice(),c,pages,ipp};
 for(let p=0;p<pages;p++){
 status.textContent='Формируем лист '+(p+1)+' из '+pages+'…';
-const [canvas,x]=canvasPage();
+const [canvas,x]=canvasPage(PAGE,c.dpi);
 for(let n=0;n<ipp;n++){
 const im=manualState.slots[p*ipp+n];
 if(!im)break;
 paste(x,im,c,Math.floor(n/c.cols),n%c.cols);
 }
 lines(x,c,canvas);
-const b=await blob(canvas),name='nakleyki_A4_'+(p+1)+'.png',url=URL.createObjectURL(b);
+const b=await blob(canvas,c.dpi),name='nakleyki_A4_'+(p+1)+'.png',url=URL.createObjectURL(b);
 const r={blob:b,name,url};results.push(r);
 const item=document.createElement('div');item.className='panel';
 const preview=document.createElement('img');preview.src=url;preview.alt='Лист '+(p+1);preview.style='width:100%;height:auto;max-height:420px;object-fit:contain;background:white';
-const caption=document.createElement('p');caption.textContent='Лист '+(p+1)+' · '+(b.size/1048576).toFixed(1)+' МБ · '+canvas.width+'×'+canvas.height+' px';
+const caption=document.createElement('p');caption.textContent='Лист '+(p+1)+' · '+(b.size/1048576).toFixed(1)+' МБ · '+canvas.width+'×'+canvas.height+' px · '+c.dpi+' DPI';
 const button=document.createElement('button');button.textContent='Передать лист';button.className='primary';button.onclick=()=>saveResult(r);const dl=document.createElement('button');dl.textContent='Скачать PNG';dl.onclick=()=>{if(!busy)downloadSticker(r)};
 item.append(preview,caption,button,dl);$('stickerResults').append(item);
 await new Promise(resolve=>setTimeout(resolve,0));
@@ -481,14 +503,14 @@ busy=true;$('stickerGenerate').disabled=true;
 const state=manualState;
 try{
 for(const p of [...new Set(pageIndices)]){
-const [canvas,x]=canvasPage();
+const [canvas,x]=canvasPage(PAGE,state.c.dpi);
 for(let n=0;n<state.ipp;n++){const im=state.slots[p*state.ipp+n];if(im)paste(x,im,state.c,Math.floor(n/state.c.cols),n%state.c.cols);}
 lines(x,state.c,canvas);
-const b=await blob(canvas),old=results[p],url=URL.createObjectURL(b);
+const b=await blob(canvas,state.c.dpi),old=results[p],url=URL.createObjectURL(b);
 if(!old){URL.revokeObjectURL(url);continue;}
 URL.revokeObjectURL(old.url);old.url=url;old.blob=b;
 const item=$('stickerResults').children[p],preview=item.querySelector('img'),caption=item.querySelector('p');
-preview.src=url;caption.textContent='Лист '+(p+1)+' · '+(b.size/1048576).toFixed(1)+' МБ · '+canvas.width+'×'+canvas.height+' px';
+preview.src=url;caption.textContent='Лист '+(p+1)+' · '+(b.size/1048576).toFixed(1)+' МБ · '+canvas.width+'×'+canvas.height+' px · '+state.c.dpi+' DPI';
 }
 $('stickerStatus').textContent='Расположение обновлено. Листы готовы к сохранению.';
 }finally{busy=false;$('stickerGenerate').disabled=false;stickerBatchSaveUi();}
