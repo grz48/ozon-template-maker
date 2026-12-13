@@ -355,8 +355,8 @@ const photoCache=new Map(),photoPending=new Map(),photoJobs=new Map(),opaqueHost
 let photoObserver,photoTimer,photoBusy=false,photoRefreshRun=null;
 const photoId=(c,a)=>JSON.stringify([String(c),String(a)]);
 const photoRoot=()=>new URL('./__ozon_card_photo__/',location.href).href;
-const photoPrefix=c=>photoRoot()+encodeURIComponent(String(c))+'/';
-const photoBase=(c,a)=>photoPrefix(c)+encodeURIComponent(String(a))+'/';
+const photoPrefix=c=>photoRoot()+'s-'+encodeURIComponent(String(c))+'/';
+const photoBase=(c,a)=>photoPrefix(c)+'a-'+encodeURIComponent(String(a))+'/';
 const photoMetaKey=(c,a)=>photoBase(c,a)+'meta.json';
 function photoEntry(c,a){const v=photoCache.get(photoId(c,a));return v&&(v.cached||v.until>Date.now())?v:null}
 function photoGuard(c,token){if(c!==viewClient||c!==ptClient()||window.backupRestoring||(token!==undefined&&token!==$('sellerToken').value.trim()))throw Error('Магазин изменился или идёт восстановление')}
@@ -498,7 +498,7 @@ async function getCardEntry(c,a,force=false){
 }
 async function storedPhotoArticles(c){
  const store=await caches.open(PHOTO_STORE),prefix=photoPrefix(c),suffix='/meta.json';
- return (await store.keys()).map(r=>r.url).filter(u=>u.startsWith(prefix)&&u.endsWith(suffix)).map(u=>decodeURIComponent(u.slice(prefix.length,-suffix.length)));
+ return (await store.keys()).map(r=>r.url).filter(u=>u.startsWith(prefix+'a-')&&u.endsWith(suffix)).map(u=>decodeURIComponent(u.slice(prefix.length+2,-suffix.length)));
 }
 async function refreshAllPhotos(){
  if(photoRefreshRun){photoRefreshRun.stop=true;$('fbsPhotoStatus').textContent='Останавливаем после текущих фотографий…';return}
@@ -532,7 +532,7 @@ function showCardPhoto(c,article,hasLocal){
  const active=()=>!closed&&dlg.open&&c===ptClient()&&c===viewClient;
  async function fallback(){
   if(!active())return;im.onerror=null;im.hidden=true;
-  if(hasLocal){try{const blob=await dbRead('images',key(c,article));if(!active())return;if(blob){localUrl=URL.createObjectURL(blob);im.alt='Локальный оригинал';msg.textContent='Фото Ozon недоступно. Показан локальный оригинал, а не слайд карточки.';im.onerror=()=>{im.hidden=true;msg.textContent='Изображение не удалось открыть.'};im.src=localUrl;im.hidden=false;return}}catch{}}
+  if(hasLocal){try{const blob=await dbRead('images',key(c,article));if(!active())return;if(blob){if(localUrl)URL.revokeObjectURL(localUrl);localUrl=URL.createObjectURL(blob);im.alt='Локальный оригинал';msg.textContent='Фото Ozon недоступно. Показан локальный оригинал, а не слайд карточки.';im.onerror=()=>{im.hidden=true;msg.textContent='Изображение не удалось открыть.'};im.src=localUrl;im.hidden=false;return}}catch{}}
   if(active())msg.textContent='Первый слайд Ozon недоступен. Проверьте подключение и повторите попытку.';
  }
  async function load(force=false){
@@ -543,7 +543,7 @@ function showCardPhoto(c,article,hasLocal){
    if(!entry.url){await fallback();return}
    msg.textContent=entry.cached?(force?'Миниатюра обновлена · ':'Сохранённое фото · ')+time(entry.updated):'Фото Ozon · не сохранено в кэше'+(entry.error?' ('+entry.error+')':'');
    im.onerror=()=>{fallback()};im.src=entry.url;im.hidden=false;
-  }catch(e){if(active()){const old=photoEntry(c,article);if(old?.url){im.onerror=()=>{fallback()};im.src=old.url;im.hidden=false;msg.textContent='Обновление не удалось: '+e.message+' · Показано прежнее фото.'}else{await fallback();if(active())msg.textContent+=' · '+e.message}}}
+  }catch(e){if(active()){const old=photoEntry(c,article);if(old?.url){im.onerror=()=>{fallback()};im.src=old.url;im.hidden=false;msg.textContent='Обновление не удалось: '+e.message+(old.cached?' · Показано прежнее сохранённое фото.':' · Показано доступное фото без сохранения.')}else{await fallback();if(active())msg.textContent+=' · '+e.message}}}
   finally{refresh.disabled=false}
  }
  load();
