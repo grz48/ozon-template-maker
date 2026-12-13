@@ -834,6 +834,39 @@ function showSmallQueue(){
 }
 function smallQueueButton(parent){B(parent,'В очередь 10×7',()=>{const ui=ensureSmallPanel();ui.panel.open=true;ui.panel.scrollIntoView({behavior:'smooth',block:'start'})})}
 
+// A single setup task per article in the current shop; no guessing from file names.
+function setupGroups(lines){
+ const groups=new Map();
+ for(const l of lines){
+  if(l.post.status!=='awaiting_packaging'||!l.left||l.ready)continue;
+  const article=String(l.p.offer_id);
+  if(!groups.has(article))groups.set(article,{article,items:[],postings:new Set(),units:0,deadline:Infinity,reasons:new Set()});
+  const g=groups.get(article);g.items.push(l);g.postings.add(l.post.posting_number);g.units+=l.left;g.deadline=Math.min(g.deadline,deadlineValue(l.post.shipment));g.reasons.add(l.problem||'Требует настройки');
+ }
+ return [...groups.values()].sort((a,b)=>a.deadline===b.deadline?a.article.localeCompare(b.article):a.deadline<b.deadline?-1:1);
+}
+function showSetup(c,lines){
+ const groups=setupGroups(lines),body=$('fbsSetupRows');
+ const opened=new Set([...body.querySelectorAll('details[data-setup-article][open]')].map(e=>e.dataset.setupArticle));
+ body.replaceChildren();
+ const noOriginal=groups.filter(g=>g.items.some(l=>!l.m)).length;
+ const posts=new Set(groups.flatMap(g=>[...g.postings])).size;
+ $('fbsSetupSummary').textContent=groups.length?groups.length+' артикулов · '+posts+' отправлений · '+noOriginal+' без оригинала':lastRun?'Нет позиций, требующих настройки':'Загрузите заказы';
+ if(!groups.length){E('p',lastRun?'Все текущие незавершённые позиции имеют оригиналы и правила печати.':'Сначала загрузите заказы из Ozon.',body);return}
+ for(const g of groups){
+  const l=g.items.find(x=>!x.m)||g.items[0],row=E('div','',body);row.className='fbsLine fbsSetupRow';
+  const content=E('div','',row);content.className='fbsProduct';thumb(content,c,g.article,!!l.m);const info=E('div','',content);
+  E('strong',l.p.name,info);E('small','Артикул '+g.article,info);E('small',g.postings.size+' отправлений · '+g.units+' компл./шт.',info);
+  if(Number.isFinite(g.deadline))E('small','Ближайшая отгрузка: '+time(g.deadline),info);
+  const warn=E('small',[...g.reasons].join(' · '),info);warn.className='fbsWarn';
+  if(l.m?.category)E('small','Категория: '+l.m.category,info);
+  const actions=E('div','',row);actions.className='fbsActions';
+  if(!l.m){E('small','Выберите оригинальный эскиз для этого артикула.',actions);attachOriginal(c,l,actions)}
+  else{B(actions,'Правила печати',()=>openRule(l.m.category));B(actions,'Назначить категорию',()=>assignCategory(c,l))}
+  const sub=E('details','',row);sub.dataset.setupArticle=g.article;sub.open=opened.has(g.article);E('summary','Отправления: '+g.postings.size,sub);
+  for(const posting of g.postings){const items=g.items.filter(x=>x.post.posting_number===posting);E('small',posting+' · '+sum(items,x=>x.left)+' компл./шт.',sub)}
+ }
+}
 function show(){
  $('fbsSearchClear').hidden=!$('fbsSearch').value;
  changeClient();if(!ruleUI)makeRulesUI();const p=$('fbsRows'),q=$('fbsQueue'),metrics=$('fbsMetrics'),c=viewClient,packed=readPacked(c),lines=currentLines(c),waiting=lines.filter(x=>x.left>0),ready=waiting.filter(x=>x.ready),missing=waiting.filter(x=>!x.ready),active=records.filter(x=>x.status==='awaiting_packaging');
@@ -841,6 +874,7 @@ function show(){
  const openOrders=new Map([...p.querySelectorAll('details[data-posting-key]')].map(x=>[x.dataset.postingKey,x.open]));
  const priorMetrics=new Map([...metrics.children].map(x=>[x.querySelector('small')?.textContent,x.querySelector('strong')?.textContent]));
  updateRuleCats(c);photoObserver?.disconnect();for(const url of thumbUrls)URL.revokeObjectURL(url);thumbUrls=[];for(const x of [p,q,metrics])x.replaceChildren();
+ showSetup(c,lines);
  const byPost=new Map();for(const l of lines){const k=l.post.posting_number;if(!byPost.has(k))byPost.set(k,[]);byPost.get(k).push(l)}
  const stages=new Map(records.map(x=>[x.posting_number,stage(x,byPost.get(x.posting_number)||[],packed)]));
  for(const [title,value] of [['Активные FBS',active.length],['Листов к печати',sum(ready,l=>l.plan.sheets)],['К сборке',active.filter(x=>stages.get(x.posting_number)==='assembly').length],['К отгрузке Ozon',records.filter(x=>x.status==='awaiting_deliver').length],['Требуют настройки',active.filter(x=>stages.get(x.posting_number)==='blocked').length],['Собрано локально',active.filter(x=>stages.get(x.posting_number)==='packed').length]]){const e=E('div','',metrics);const number=E('strong',String(value),e);if(priorMetrics.has(title)&&priorMetrics.get(title)!==String(value))number.classList.add('metricChanged');E('small',title,e)}
@@ -869,7 +903,7 @@ function show(){
  const actions=E('div','',row);actions.className='fbsActions';B(actions,'Оригинал',()=>downloadOriginal(c,first));layoutButton(actions,c,group.items);B(actions,'Отметить всю партию напечатанной',()=>markGroupPrinted(c,group));
  const sub=E('details','',row);sub.dataset.groupKey='product:'+group.key;sub.open=openQueue.get(sub.dataset.groupKey)??false;E('summary','Распределение: '+new Set(group.items.map(l=>l.post.posting_number)).size+' отправлений',sub);for(const l of group.items){const part=E('div','',sub);part.className='fbsLine';E('strong',l.post.posting_number,part);E('small',l.left+' компл./шт. · '+l.plan.pieces+' изделий · '+l.plan.sheets+' листов · отгрузить '+time(l.post.shipment),part);B(part,'Отметить по отправлению',()=>markPrinted(c,l))}}
  }
- if(missing.length){const d=E('details','',q);d.className='fbsOrder';E('summary','Требуют настройки: '+missing.length+' позиций (не входят в число листов)',d);for(const l of missing){const row=E('div','',d);row.className='fbsLine';E('strong',l.p.name,row);E('small',l.post.posting_number+' · '+l.left+' компл./шт. · '+l.problem,row);if(l.m){B(row,'Правила печати',()=>openRule(l.m.category));B(row,'Назначить категорию',()=>assignCategory(c,l))}else attachOriginal(c,l,row)}}
+ if(missing.length){const d=E('div','',q);d.className='fbsLine';E('p',missing.length+' позиций без расчёта не включены в очередь печати.',d);B(d,'Открыть список недостающих оригиналов',()=>{const group=$('fbsSetupGroup');group.open=true;group.scrollIntoView({behavior:'smooth',block:'start'})})}
  showSmallQueue();
  $('fbsCount').textContent='Отправлений: '+records.length+' · '+(lastRun?'Последняя сверка: '+time(lastRun):'ещё не загружены');
 }
