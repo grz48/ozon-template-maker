@@ -845,11 +845,145 @@ function setupGroups(lines){
  }
  return [...groups.values()].sort((a,b)=>a.deadline===b.deadline?a.article.localeCompare(b.article):a.deadline<b.deadline?-1:1);
 }
+
+let bulkOriginalDialog=null;
+function bulkOriginalTargets(lines){return setupGroups(lines).filter(g=>g.items.some(l=>!l.m))}
+function bulkOriginalStem(name){return String(name||'').replace(/\.[^.]+$/,'').normalize('NFC').trim().toLowerCase()}
+function bulkOriginalMatch(file,groups,history=[]){
+ const stem=bulkOriginalStem(file.name);if(!stem)return {article:'',hint:'Выберите товар вручную'};
+ const norm=x=>String(x||'').normalize('NFC').trim().toLowerCase();
+ const exact=groups.filter(g=>norm(g.article)===stem);
+ if(exact.length===1)return {article:exact[0].article,hint:'Имя файла совпадает с артикулом'};
+ const parts=stem.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+ const byToken=groups.filter(g=>norm(g.article).length>=4&&parts.includes(norm(g.article)));
+ if(byToken.length===1)return {article:byToken[0].article,hint:'Артикул найден в имени файла'};
+ if(exact.length>1||byToken.length>1)return {article:'',hint:'В имени несколько возможных артикулов'};
+ const found=groups.filter(g=>g.items.some(l=>norm(l.p.name)===stem)||history.some(h=>String(h.article)===g.article&&(norm(h.name)===stem||h.filename&&bulkOriginalStem(h.filename)===stem)));
+ if(found.length===1)return {article:found[0].article,hint:'Совпадение имени файла с названием или историей — проверьте'};
+ return {article:'',hint:found.length>1?'Несколько совпадений — выберите вручную':'Нет точного совпадения — выберите вручную'};
+}
+function bulkOriginalCheck(rows){
+ const counts=new Map();for(const r of rows)if(r.article)counts.set(r.article,(counts.get(r.article)||0)+1);
+ return rows.map(r=>!r.article?'Не выбран товар':counts.get(r.article)>1?'Артикул выбран несколько раз':!r.category?'Не выбрана категория':'');
+}
+async function bulkOriginalWrite(c,l,file,cat){
+ const article=String(l.p.offer_id),k=key(c,article);
+ if(bindingOriginals.has(k))throw Error('Артикул уже обрабатывается');
+ bindingOriginals.add(k);
+ const guard=()=>{if(c!==ptClient()||c!==viewClient||window.backupRestoring)throw Error('Магазин изменился или идёт восстановление');if(!currentLines(c).some(x=>String(x.p.offer_id)===article&&x.left>0&&!x.m))throw Error('Товар уже настроен или больше не ожидает печати');if(!printCategories(c).includes(cat))throw Error('Категория больше недоступна')};
+ try{
+  guard();if(!file?.size||!file.type.startsWith('image/'))throw Error('Некорректный файл изображения');
+  const im=await createImageBitmap(file);im.close();guard();
+  const sha=await originalHash(file),prior=await dbRead('meta',k),old=await dbRead('images',k);guard();
+  // Batch binding is for missing originals only. Never replace anything already on disk.
+  if(prior||old)throw Error('Оригинал или запись уже существует. Проверьте одиночную привязку.');
+  const meta={key:k,client:c,article,name:l.p.name,category:cat,filename:file.name,created:Date.now(),size:file.size,mime:file.type,sha256:sha,lastModified:file.lastModified,storage:'local'};
+  const db=await openDb();guard();
+  await new Promise((ok,no)=>{
+   const tx=db.transaction(['meta','images'],'readwrite'),ms=tx.objectStore('meta'),bs=tx.objectStore('images');let reason;
+   const abort=msg=>{reason=Error(msg);tx.abort()};
+   const r=ms.get(k);r.onsuccess=()=>{if(r.result){abort('Запись появилась в другой вкладке');return}const b=bs.get(k);b.onsuccess=()=>{try{guard()}catch(e){abort(e.message);return}if(b.result){abort('Файл появился в другой вкладке');return}ms.add(meta);bs.add(file,k)}};
+   tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(reason||tx.error||Error('Не удалось записать оригинал'));
+  });
+  const saved=await dbRead('images',k),m=await dbRead('meta',k);
+  if(!saved||saved.size!==file.size||m?.sha256!==sha||await originalHash(saved)!==sha)throw Error('Не подтверждена контрольная сумма сохранённого файла; проверьте реестр');
+  return meta;
+ }finally{bindingOriginals.delete(k)}
+}
+function openBulkOriginals(c){
+ if(bulkOriginalDialog||c!==ptClient()||c!==viewClient||window.backupRestoring)return;
+ const groups=bulkOriginalTargets(currentLines(c)),cats=printCategories(c);
+ if(!groups.length){setStatus('Нет недостающих оригиналов');return}
+ if(!cats.length){setStatus('Создайте категорию печати сначала');return}
+ const history=[loadJSON('ptBatchImport:'+c,null),...loadJSON('ptBatchHistory:'+c,[])].flatMap(h=>Array.isArray(h?.items)?h.items:[]);
+ const dlg=E('dialog','',document.body);dlg.className='fbsBulkDialog';dlg.setAttribute('aria-label','Массовая привязка оригиналов');bulkOriginalDialog=dlg;
+ const head=E('div','',dlg);head.className='fbsBulkHead';E('h3','Массовая привязка',head);const close=B(head,'Закрыть ×',()=>{if(!saving)dlg.close()});
+ E('p','Выберите оригинальные файлы. Сверьте каждый с главным фото Ozon, назначьте категорию и сохраните подтверждённые связи.',dlg);
+ const picker=E('input','',dlg);picker.type='file';picker.accept='image/*';picker.multiple=true;picker.setAttribute('aria-label','Выберите оригиналы');
+ const groupTools=E('div','',dlg);groupTools.className='fbsBulkTools';const catAll=E('select','',groupTools);catAll.setAttribute('aria-label','Категория для нескольких товаров');E('option','Общая категория',catAll).value='';for(const cat of cats)E('option',cat,catAll).value=cat;
+ const apply=B(groupTools,'Заполнить пустые категории',()=>{if(saving||!catAll.value)return;for(const r of rows)if(!r.saved&&r.article&&!r.category){r.category=catAll.value;r.catSelect.value=r.category}update()});apply.disabled=true;catAll.onchange=()=>{apply.disabled=saving||!catAll.value};
+ const summary=E('p','Файлы не выбраны. Без оригинала: '+groups.length,dlg);summary.setAttribute('role','status');
+ const list=E('div','',dlg);list.className='fbsBulkRows';
+ const bottom=E('div','',dlg);bottom.className='fbsBulkBottom';const save=B(bottom,'Сохранить подтверждённые связи',run);save.className='primary';save.disabled=true;
+ const status=E('p','',dlg);status.setAttribute('role','status');let rows=[],saving=false,closed=false;
+ const live=()=>!closed&&dlg.open&&c===ptClient()&&c===viewClient&&!window.backupRestoring;
+ function clearRows(){for(const r of rows){URL.revokeObjectURL(r.url);r.seq++}rows=[];list.replaceChildren()}
+ dlg.addEventListener('cancel',e=>{if(saving)e.preventDefault()});
+ dlg.addEventListener('close',()=>{closed=true;clearRows();bulkOriginalDialog=null;dlg.remove()},{once:true});
+ function update(){
+  const todo=rows.filter(r=>!r.saved),problems=bulkOriginalCheck(todo);
+  todo.forEach((r,j)=>{r.note.textContent=problems[j]||'Готово к подтверждению';r.note.dataset.ready=String(!problems[j]);r.articleSelect.disabled=saving;r.catSelect.disabled=saving||!r.article;r.remove.disabled=saving});
+  const ready=todo.filter((r,j)=>!problems[j]).length;
+  summary.textContent='Выбрано '+rows.length+' · Готово к сохранению '+ready+' · Требуют выбора '+(todo.length-ready)+' · Сохранено '+(rows.length-todo.length);
+  save.textContent='Сохранить готовые ('+ready+')';save.disabled=saving||!ready||!live();
+  close.disabled=saving;picker.disabled=saving;catAll.disabled=saving;apply.disabled=saving||!catAll.value;
+ }
+ function drawRow(file,match){
+  const row=E('div','',list);row.className='fbsBulkRow';
+  const heading=E('div','',row);heading.className='fbsBulkHead';E('strong',file.name,heading);
+  const r={file,article:match.article,category:'',saved:false,url:URL.createObjectURL(file),seq:0};rows.push(r);
+  r.remove=B(heading,'Убрать',()=>{if(saving)return;URL.revokeObjectURL(r.url);r.seq++;rows=rows.filter(x=>x!==r);row.remove();update()});
+  const pictures=E('div','',row);pictures.className='fbsBulkPictures';
+  const left=E('div','',pictures);E('small','Оригинал',left);const src=E('img','',left);src.src=r.url;src.alt='Выбранный оригинал';src.loading='lazy';
+  const right=E('div','',pictures);E('small','Карточка Ozon',right);const photo=E('img','',right);photo.alt='Фото недоступно';photo.hidden=true;const msg=E('small','Выберите товар',right);
+  const sel=E('select','',row);r.articleSelect=sel;sel.setAttribute('aria-label','Товар для '+file.name);E('option','Выберите товар',sel).value='';
+  for(const g of groups)E('option',g.article+' · '+g.items[0].p.name,sel).value=g.article;
+  sel.value=r.article;
+  const cat=E('select','',row);r.catSelect=cat;cat.setAttribute('aria-label','Категория печати');E('option','Выберите категорию',cat).value='';for(const name of cats)E('option',name+(validRule(readRules(c)[categoryKey(name)])?'':' · нет правила'),cat).value=name;
+  const hint=E('small',match.hint,row);r.note=E('small','',row);r.note.className='fbsBulkNote';
+  function selectArticle(){
+   r.article=sel.value;r.category=categoryEvidence(c,r.article,cats);cat.value=r.category;
+   const seq=++r.seq;photo.hidden=true;photo.removeAttribute('src');msg.textContent=r.article?'Загружаем фото…':'Выберите товар';
+   if(r.article)(async()=>{
+    try{const entry=await getCardEntry(c,r.article);if(!live()||seq!==r.seq)return;
+     if(entry.url){photo.src=entry.url;photo.hidden=false;msg.textContent='Главное фото';photo.onerror=()=>{photo.hidden=true;msg.textContent='Фото не загрузилось'}}else msg.textContent='Фото недоступно';
+     if(!r.category){const suggested=modelCategory(c,entry.model,cats);if(suggested){r.category=suggested;cat.value=suggested;hint.textContent='Категория предложена по модели Ozon — проверьте'}}
+    }catch{if(live()&&seq===r.seq)msg.textContent='Фото недоступно'}finally{if(live()&&seq===r.seq&&!saving)update()}
+   })();
+   update();
+  }
+  sel.onchange=()=>{hint.textContent='Товар выбран вручную';selectArticle()};cat.onchange=()=>{r.category=cat.value;update()};
+  selectArticle();
+ }
+ picker.onchange=()=>{
+  if(saving||!live())return;const files=[...picker.files];picker.value='';if(!files.length)return;
+  if(rows.length+files.length>30){status.textContent='До 30 файлов в одном окне. Уберите лишние или сохраните текущую партию.';return}
+  status.textContent='';for(const file of files)drawRow(file,bulkOriginalMatch(file,groups,history));update();
+ };
+ async function run(){
+  if(saving||!live())return;
+  const todo=rows.filter(r=>!r.saved),issues=bulkOriginalCheck(todo),selected=todo.filter((r,j)=>!issues[j]);
+  if(!selected.length||!confirm('Сохранить '+selected.length+' проверенных связей? Остальные останутся в списке. Проверьте соответствие эскизов товарам Ozon.'))return;
+  saving=true;update();let done=0,errors=[];
+  try{
+   for(const r of selected){
+    if(!live())break;
+    status.textContent='Сохранение '+(done+errors.length+1)+' / '+selected.length+' · '+r.article;
+    try{
+     const g=groups.find(g=>g.article===r.article);if(!g)throw Error('Нет товара');
+     const meta=await bulkOriginalWrite(c,g.items[0],r.file,r.category);r.saved=true;done++;
+     if(live())registry.set(meta.article,meta);
+     r.note.textContent='Сохранено';r.note.dataset.ready='true';r.articleSelect.disabled=r.catSelect.disabled=r.remove.disabled=true;
+    }catch(e){errors.push(r.article+': '+e.message);r.note.textContent=e.message}
+   }
+  }finally{
+   saving=false;
+   if(done){try{scheduleAutoBackup()}catch(e){errors.push('Резервная копия: '+e.message)}}
+   if(live()){try{await refreshRegistry(c);show()}catch(e){errors.push('Обновление списка: '+e.message)}}
+   status.textContent='Сохранено '+done+' из '+selected.length+(errors.length?' · Ошибки: '+errors.join('; '):' · Очередь печати пересчитана. Проверьте резервное копирование.');
+   if(!live())status.textContent+=' · Магазин изменился; закройте окно.';
+   update();
+  }
+ }
+ dlg.showModal();update();
+}
+
 function showSetup(c,lines){
  const groups=setupGroups(lines),body=$('fbsSetupRows');
  const opened=new Set([...body.querySelectorAll('details[data-setup-article][open]')].map(e=>e.dataset.setupArticle));
  body.replaceChildren();
  const noOriginal=groups.filter(g=>g.items.some(l=>!l.m)).length;
+ $('fbsBulkOriginals').disabled=!noOriginal||!c; $('fbsBulkOriginals').onclick=()=>openBulkOriginals(c);
  const posts=new Set(groups.flatMap(g=>[...g.postings])).size;
  $('fbsSetupSummary').textContent=groups.length?groups.length+' артикулов · '+posts+' отправлений · '+noOriginal+' без оригинала':lastRun?'Нет позиций, требующих настройки':'Загрузите заказы';
  if(!groups.length){E('p',lastRun?'Все текущие незавершённые позиции имеют оригиналы и правила печати.':'Сначала загрузите заказы из Ozon.',body);return}
