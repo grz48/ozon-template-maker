@@ -835,6 +835,7 @@ function showSmallQueue(){
 function smallQueueButton(parent){B(parent,'В очередь 10×7',()=>{const ui=ensureSmallPanel();ui.panel.open=true;ui.panel.scrollIntoView({behavior:'smooth',block:'start'})})}
 
 function show(){
+ $('fbsSearchClear').hidden=!$('fbsSearch').value;
  changeClient();if(!ruleUI)makeRulesUI();const p=$('fbsRows'),q=$('fbsQueue'),metrics=$('fbsMetrics'),c=viewClient,packed=readPacked(c),lines=currentLines(c),waiting=lines.filter(x=>x.left>0),ready=waiting.filter(x=>x.ready),missing=waiting.filter(x=>!x.ready),active=records.filter(x=>x.status==='awaiting_packaging');
  const openQueue=new Map([...q.querySelectorAll('details[data-group-key]')].map(x=>[x.dataset.groupKey,x.open]));
  const openOrders=new Map([...p.querySelectorAll('details[data-posting-key]')].map(x=>[x.dataset.postingKey,x.open]));
@@ -884,7 +885,10 @@ async function sync(manual=false){
 window.fbsOpen=()=>{changeClient();show();refreshRegistry(viewClient).then(show).catch(e=>setStatus('База оригиналов: '+e.message));sync(true)};
 window.fbsRefresh=()=>sync(true);
 $('fbsPrintDpi').value=String(smallDpi());$('fbsPrintDpi').onchange=()=>{if(smallRun||smallTestDialog){$('fbsPrintDpi').value=String(smallDpi());return}try{localStorage.setItem('fbsPrintDpi',String(Number($('fbsPrintDpi').value)));scheduleAutoBackup();smallSay(viewClient,'Разрешение изменено. Подготовьте листы заново.')}catch(e){setStatus(e.message)}showSmallQueue()};
-$('fbsFilter').onchange=show;$('fbsSearch').oninput=show;$('fbsDays').onchange=()=>sync(true);
+$('fbsFilter').onchange=show;$('fbsSearch').oninput=show;
+$('fbsSearchClear').onclick=()=>{$('fbsSearch').value='';show()};
+$('fbsSearch').addEventListener('keydown',e=>{if(e.key==='Escape'&&$('fbsSearch').value){e.preventDefault();$('fbsSearch').value='';show()}});
+$('fbsDays').onchange=()=>sync(true);
 $('fbsAuto').checked=localStorage.getItem('fbsAuto')!=='0';$('fbsAuto').onchange=()=>{localStorage.setItem('fbsAuto',$('fbsAuto').checked?'1':'0');scheduleAutoBackup();if($('fbsAuto').checked)sync(true)};
 setInterval(()=>{if($('fbsAuto').checked&&!document.hidden&&ptClient()&&$('sellerToken').value.trim())sync()},60000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&$('fbsAuto').checked&&$('fbsSection').classList.contains('active'))sync()});
