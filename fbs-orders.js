@@ -349,9 +349,66 @@ function attachOriginal(c,l,row){
  };
 }
 // Ozon card photos are for identification only, never for the print-source registry.
-const photoCache=new Map(),photoPending=new Map();let photoObserver,photoTimer,photoBusy=false;
-const photoId=(c,a)=>JSON.stringify([c,a]);
-function photoEntry(c,a){const v=photoCache.get(photoId(c,a));return v&&v.until>Date.now()?v:null}
+
+const PHOTO_STORE='ozon-card-photos-v1';
+const photoCache=new Map(),photoPending=new Map(),photoJobs=new Map(),opaqueHosts=new Set();
+let photoObserver,photoTimer,photoBusy=false,photoRefreshRun=null;
+const photoId=(c,a)=>JSON.stringify([String(c),String(a)]);
+const photoRoot=()=>new URL('./__ozon_card_photo__/',location.href).href;
+const photoPrefix=c=>photoRoot()+encodeURIComponent(String(c))+'/';
+const photoBase=(c,a)=>photoPrefix(c)+encodeURIComponent(String(a))+'/';
+const photoMetaKey=(c,a)=>photoBase(c,a)+'meta.json';
+function photoEntry(c,a){const v=photoCache.get(photoId(c,a));return v&&(v.cached||v.until>Date.now())?v:null}
+function photoGuard(c,token){if(c!==viewClient||c!==ptClient()||window.backupRestoring||(token!==undefined&&token!==$('sellerToken').value.trim()))throw Error('Магазин изменился или идёт восстановление')}
+async function photoDiskRead(c,a){
+ try{
+  if(!navigator.serviceWorker?.controller)return null;
+  const store=await caches.open(PHOTO_STORE),response=await store.match(photoMetaKey(c,a));if(!response)return null;
+  const m=await response.json();
+  if(m.client!==c||m.article!==a||typeof m.url!=='string'||!m.url.startsWith(photoBase(c,a)+'image-')||!await store.match(m.url))return null;
+  return {...m,cached:true};
+ }catch{return null}
+}
+function photoDecode(url){
+ return new Promise((ok,no)=>{const im=new Image();let timer=setTimeout(()=>{im.src='';no(Error('Время проверки фотографии истекло'))},18000);im.onload=()=>{clearTimeout(timer);if(im.naturalWidth&&im.naturalHeight)ok();else no(Error('Пустое изображение'))};im.onerror=()=>{clearTimeout(timer);no(Error('Фото не открывается'))};im.src=url});
+}
+async function photoResponse(remote){
+ const host=new URL(remote).host;
+ if(!opaqueHosts.has(host)){
+  try{
+   const r=await fetch(remote,{mode:'cors',credentials:'omit',cache:'reload',signal:AbortSignal.timeout(20000)});
+   if(!r.ok)throw Error('HTTP '+r.status);
+   const blob=await r.blob();if(!blob.size)throw Error('Пустое фото');
+   const im=await createImageBitmap(blob);let canvas;
+   try{
+    const scale=Math.min(1,1000/Math.max(im.width,im.height));canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(im.width*scale));canvas.height=Math.max(1,Math.round(im.height*scale));
+    const x=canvas.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,canvas.width,canvas.height);x.drawImage(im,0,0,canvas.width,canvas.height);
+    const jpeg=await new Promise(ok=>canvas.toBlob(ok,'image/jpeg',.86));if(!jpeg)throw Error('Не удалось создать миниатюру');
+    return {response:new Response(jpeg,{headers:{'Content-Type':'image/jpeg'}}),bytes:jpeg.size,opaque:false};
+   }finally{im.close();if(canvas)canvas.width=canvas.height=1}
+  }catch{}
+ }
+ const r=await fetch(remote,{mode:'no-cors',credentials:'omit',cache:'reload',signal:AbortSignal.timeout(20000)});
+ if(r.type==='opaque'){opaqueHosts.add(host);return {response:r,bytes:null,opaque:true}}
+ if(!r.ok)throw Error('HTTP '+r.status);
+ return {response:r,bytes:null,opaque:false};
+}
+async function photoDiskSave(c,a,item,guard){
+ if(!navigator.serviceWorker?.controller||!window.caches)throw Error('Кэш фотографий пока недоступен. Обновите страницу.');
+ const store=await caches.open(PHOTO_STORE),metaKey=photoMetaKey(c,a);
+ const oldResponse=await store.match(metaKey);let old=null;try{old=oldResponse?await oldResponse.json():null}catch{}
+ const url=photoBase(c,a)+'image-'+Date.now()+'-'+Math.random().toString(36).slice(2);
+ let committed=false;
+ try{
+  const packed=await photoResponse(item.url);guard();
+  await store.put(url,packed.response);await photoDecode(url);guard();
+  const entry={client:c,article:a,url,remoteUrl:item.url,model:item.model||'',updated:Date.now(),bytes:packed.bytes,opaque:packed.opaque,cached:true};
+  await store.put(metaKey,new Response(JSON.stringify(entry),{headers:{'Content-Type':'application/json'}}));committed=true;
+  // Old bytes stay available if downloading or validating the replacement failed.
+  if(old?.url&&old.url!==url&&old.url.startsWith(photoBase(c,a)+'image-'))try{await store.delete(old.url)}catch{}
+  return entry;
+ }finally{if(!committed)try{await store.delete(url)}catch{}}
+}
 function selectCardPhoto(p){for(const v of [p?.primary_image,p?.images])for(const x of Array.isArray(v)?v:[v]){const u=typeof x==='string'?x:x?.url;if(typeof u==='string'&&/^https:\/\//i.test(u))return u}return ''}
 async function readCardPhotos(call,articles){
  const d=await call('/v3/product/info/list',{offer_id:articles}),items=d.items??d.result?.items;
@@ -360,6 +417,7 @@ async function readCardPhotos(call,articles){
  for(const x of items){const a=String(x.offer_id??'');if(wanted.has(a))out.set(a,{url:selectCardPhoto(x),model:String(x.model_info?.model_id??'')})}
  return out;
 }
+
 function paintPhoto(img,entry){
  if(!img.isConnected||img.dataset.fbsClient!==viewClient)return;
  const url=entry?.url||'',local=img.dataset.localPhoto||'';
@@ -368,8 +426,58 @@ function paintPhoto(img,entry){
  else if(local){img.src=local;img.alt='Локальный оригинал';img.title='Локальный оригинал · нажмите для увеличения'}
  else{img.removeAttribute('src');img.alt=entry?'Нет фото':'Фото…';img.title=entry?.error?'Не удалось получить фото Ozon; повтор при обновлении':'Фото карточки Ozon'}
 }
+
+function repaintPhotos(c,a){for(const img of document.querySelectorAll('#fbsSection img[data-fbs-article],.fbsBulkPicker img[data-fbs-article],.fbsBulkDialog img[data-fbs-article]'))if(img.dataset.fbsClient===c&&img.dataset.fbsArticle===a)paintPhoto(img,photoEntry(c,a))}
+async function performPhotoBatch(c,articles,force){
+ const out=new Map(),missing=[],previous=new Map(),token=$('sellerToken').value.trim();
+ const guard=()=>photoGuard(c,token);
+ function finish(a,entry,error=''){out.set(a,{entry,error});if(c===viewClient&&c===ptClient()&&entry){photoCache.set(photoId(c,a),entry);repaintPhotos(c,a)}}
+ for(const a of articles){
+  const mem=photoEntry(c,a),disk=mem?.cached?mem:await photoDiskRead(c,a),prior=disk||mem;
+  if(prior)previous.set(a,prior);
+  if(!force&&prior){finish(a,prior,prior.error||'');continue}
+  missing.push(a);
+ }
+ if(!missing.length)return out;
+ let found=new Map(),apiError='';
+ try{
+  guard();if(!token)throw Error('Подключите Ozon Seller');
+  const call=(path,body)=>{guard();return catalogApi(path,body,{client:c,key:token},AbortSignal.timeout(60000))};
+  async function load(part){try{return await readCardPhotos(call,part)}catch(e){if(/HTTP 404/.test(e.message)&&part.length>1){const mid=Math.floor(part.length/2);return new Map([...await load(part.slice(0,mid)),...await load(part.slice(mid))])}if(/HTTP 404/.test(e.message)&&part.length===1)return new Map();throw e}}
+  found=await load(missing);guard();
+ }catch(e){apiError=e.message}
+ let cursor=0;
+ async function worker(){
+  while(cursor<missing.length){
+   const a=missing[cursor++],prior=previous.get(a),item=found.get(a);
+   try{guard();if(apiError)throw Error(apiError);if(!item?.url)throw Error('Ozon не вернул главное фото');
+    const entry=await photoDiskSave(c,a,item,guard);finish(a,entry);
+   }catch(e){
+    // Do not discard a previously verified cached image, even on quota/network errors.
+    const fallback=prior?.cached?prior:item?.url?{url:item.url,model:item.model||'',until:Date.now()+300000,cached:false,error:e.message}:prior||{url:'',model:'',until:Date.now()+60000,error:e.message};
+    finish(a,fallback,e.message);
+   }
+  }
+ }
+ await Promise.all(Array.from({length:Math.min(3,missing.length)},worker));return out;
+}
+async function loadPhotoEntries(c,articles,force=false){
+ const ids=[...new Set(articles.map(String))],wait=[],todo=[];
+ for(const a of ids){const k=photoId(c,a),job=photoJobs.get(k);
+  if(job)wait.push([a,force?job.then(()=>loadPhotoEntries(c,[a],true)).then(m=>m.get(a)):job]);
+  else todo.push(a);
+ }
+ if(todo.length){
+  const batch=performPhotoBatch(c,todo,force).catch(e=>new Map(todo.map(a=>[a,{entry:photoEntry(c,a),error:e.message}])));
+  for(const a of todo){
+   const k=photoId(c,a),job=batch.then(m=>m.get(a)).finally(()=>{if(photoJobs.get(k)===job)photoJobs.delete(k)});
+   photoJobs.set(k,job);wait.push([a,job]);
+  }
+ }
+ return new Map(await Promise.all(wait.map(async([a,p])=>[a,await p])));
+}
 function enqueuePhoto(c,a){
- if(c!==viewClient||c!==ptClient()||photoEntry(c,a)||!$('sellerToken').value.trim())return;
+ if(c!==viewClient||c!==ptClient()||photoEntry(c,a))return;
  photoPending.set(photoId(c,a),{c,a});
  if(!photoBusy){clearTimeout(photoTimer);photoTimer=setTimeout(flushPhotos,80)}
 }
@@ -377,33 +485,48 @@ async function flushPhotos(){
  if(photoBusy)return;photoBusy=true;
  try{
   while(photoPending.size){
-   const c=viewClient,token=$('sellerToken').value.trim();
-   const batch=[];
-   for(const [k,v] of photoPending){photoPending.delete(k);if(v.c===c&&c===ptClient()&&!photoEntry(c,v.a)&&token)batch.push(v.a);if(batch.length===100)break}
-   if(!batch.length)continue;
-   const call=(path,body)=>{if(c!==ptClient()||c!==viewClient||token!==$('sellerToken').value.trim())throw Error('Магазин изменился');return catalogApi(path,body,{client:c,key:token},AbortSignal.timeout(60000))};
-   async function load(part){try{return await readCardPhotos(call,part)}catch(e){if(/HTTP 404/.test(e.message)&&part.length>1){const mid=Math.floor(part.length/2);return new Map([...await load(part.slice(0,mid)),...await load(part.slice(mid))])}if(/HTTP 404/.test(e.message)&&part.length===1)return new Map();throw e}}
-   let photos,error=false;try{photos=await load(batch)}catch{photos=new Map();error=true}
-   if(c!==viewClient||c!==ptClient()||token!==$('sellerToken').value.trim())continue;
-   for(const a of batch){const item=photos.get(a)||{};const url=item.url||'';photoCache.set(photoId(c,a),{url,model:item.model||'',error,until:Date.now()+(url?900000:60000)})}
-   const wanted=new Set(batch);
-   for(const img of document.querySelectorAll('#fbsSection img[data-fbs-article],.fbsBulkPicker img[data-fbs-article]'))if(img.dataset.fbsClient===c&&wanted.has(img.dataset.fbsArticle))paintPhoto(img,photoEntry(c,img.dataset.fbsArticle));
-   if(error){for(const [k,v] of photoPending)if(v.c===c){photoCache.set(k,{url:'',error:true,until:Date.now()+60000});photoPending.delete(k)}break;}
+   const c=viewClient,batch=[];
+   for(const [k,v] of photoPending){photoPending.delete(k);if(v.c===c&&c===ptClient()&&!photoEntry(c,v.a))batch.push(v.a);if(batch.length===24)break}
+   if(batch.length)await loadPhotoEntries(c,batch);
   }
  }finally{photoBusy=false;if(photoPending.size){clearTimeout(photoTimer);photoTimer=setTimeout(flushPhotos,1000)}}
 }
-async function getCardEntry(c,a){
- const saved=photoEntry(c,a);if(saved&&!saved.error)return saved;
- const token=$('sellerToken').value.trim();if(!token||c!==viewClient||c!==ptClient())throw Error('Подключите магазин Ozon');
- const guard=()=>{if(c!==viewClient||c!==ptClient()||token!==$('sellerToken').value.trim())throw Error('Магазин изменился')};
- const found=await readCardPhotos((path,body)=>{guard();return catalogApi(path,body,{client:c,key:token},AbortSignal.timeout(60000))},[a]);guard();
- const item=found.get(a)||{},entry={url:item.url||'',model:item.model||'',until:Date.now()+(item.url?900000:60000)};photoCache.set(photoId(c,a),entry);return entry;
+async function getCardEntry(c,a,force=false){
+ const result=(await loadPhotoEntries(c,[a],force)).get(String(a));
+ if(force&&result?.error)throw Error(result.error);
+ return result?.entry||{url:'',model:'',error:'Фото недоступно'};
+}
+async function storedPhotoArticles(c){
+ const store=await caches.open(PHOTO_STORE),prefix=photoPrefix(c),suffix='/meta.json';
+ return (await store.keys()).map(r=>r.url).filter(u=>u.startsWith(prefix)&&u.endsWith(suffix)).map(u=>decodeURIComponent(u.slice(prefix.length,-suffix.length)));
+}
+async function refreshAllPhotos(){
+ if(photoRefreshRun){photoRefreshRun.stop=true;$('fbsPhotoStatus').textContent='Останавливаем после текущих фотографий…';return}
+ const c=viewClient;if(!c||c!==ptClient()||window.backupRestoring)return;
+ const btn=$('fbsPhotoRefreshAll'),status=$('fbsPhotoStatus'),job={stop:false};photoRefreshRun=job;btn.disabled=true;
+ try{
+  if(!navigator.serviceWorker?.controller)throw Error('Обновите страницу, чтобы включить кэш миниатюр.');
+  const stored=await storedPhotoArticles(c);photoGuard(c);
+  const articles=[...new Set([...stored,...records.filter(p=>p.status==='awaiting_packaging').flatMap(p=>p.products.map(x=>String(x.offer_id)))])];
+  if(!articles.length){status.textContent='Нет сохранённых фотографий и активных заказов';return}
+  if(!$('sellerToken').value.trim())throw Error('Подключите Ozon Seller');
+  if(!confirm('Обновить '+articles.length+' миниатюр? Сохранённые фото и активные заказы текущего магазина. Потребуется интернет.'))return;
+  btn.disabled=false;btn.textContent='Остановить обновление';
+  let done=0,failed=0,updated=0;
+  for(let offset=0;offset<articles.length&&!job.stop;offset+=12){
+   photoGuard(c);const part=articles.slice(offset,offset+12);status.textContent='Обновляем '+(done+1)+'–'+(done+part.length)+' из '+articles.length+'…';
+   const result=await loadPhotoEntries(c,part,true);photoGuard(c);
+   for(const a of part){done++;const v=result.get(a);if(v?.error||!v?.entry?.cached)failed++;else updated++}
+  }
+  status.textContent=(job.stop?'Остановлено. ':'Готово. ')+'Обновлено '+updated+' из '+articles.length+' · Ошибок '+failed+(failed?' · Старые сохранённые фото оставлены.':'');
+ }catch(e){status.textContent='Не удалось завершить обновление: '+e.message}
+ finally{photoRefreshRun=null;btn.disabled=false;btn.textContent='Обновить все миниатюры'}
 }
 function showCardPhoto(c,article,hasLocal){
  if(c!==ptClient()||c!==viewClient||document.querySelector('.fbsPhotoDialog[open]'))return;
  const dlg=E('dialog','',document.body);dlg.className='fbsPhotoDialog';dlg.setAttribute('aria-label','Фото товара Ozon');
  const head=E('div','',dlg);head.className='fbsPhotoHeading';E('strong','Первый слайд карточки',head);B(head,'Закрыть ×',()=>dlg.close());
- const caption=E('p','Артикул '+article,dlg),msg=E('p','Загружаем фото Ozon…',dlg),im=E('img','',dlg);im.alt='Первый слайд карточки Ozon';im.hidden=true;let localUrl='',closed=false;
+ const caption=E('p','Артикул '+article,dlg),refresh=B(dlg,'↻ Обновить миниатюру',()=>load(true)),msg=E('p','Загружаем фото…',dlg),im=E('img','',dlg);im.alt='Первый слайд карточки Ozon';im.hidden=true;let localUrl='',closed=false;
  dlg.addEventListener('close',()=>{closed=true;if(localUrl)URL.revokeObjectURL(localUrl);dlg.remove()},{once:true});
  dlg.showModal();
  const active=()=>!closed&&dlg.open&&c===ptClient()&&c===viewClient;
@@ -412,7 +535,18 @@ function showCardPhoto(c,article,hasLocal){
   if(hasLocal){try{const blob=await dbRead('images',key(c,article));if(!active())return;if(blob){localUrl=URL.createObjectURL(blob);im.alt='Локальный оригинал';msg.textContent='Фото Ozon недоступно. Показан локальный оригинал, а не слайд карточки.';im.onerror=()=>{im.hidden=true;msg.textContent='Изображение не удалось открыть.'};im.src=localUrl;im.hidden=false;return}}catch{}}
   if(active())msg.textContent='Первый слайд Ozon недоступен. Проверьте подключение и повторите попытку.';
  }
- (async()=>{try{const entry=await getCardEntry(c,article);if(!active())return;if(!entry.url){await fallback();return}msg.textContent='Главное фото товара из Ozon';im.onerror=()=>{fallback()};im.src=entry.url;im.hidden=false}catch{await fallback()}})();
+ async function load(force=false){
+  if(!active()||refresh.disabled)return;refresh.disabled=true;
+  if(force)msg.textContent='Обновляем фото из Ozon…';
+  try{
+   const entry=await getCardEntry(c,article,force);if(!active())return;
+   if(!entry.url){await fallback();return}
+   msg.textContent=entry.cached?(force?'Миниатюра обновлена · ':'Сохранённое фото · ')+time(entry.updated):'Фото Ozon · не сохранено в кэше'+(entry.error?' ('+entry.error+')':'');
+   im.onerror=()=>{fallback()};im.src=entry.url;im.hidden=false;
+  }catch(e){if(active()){const old=photoEntry(c,article);if(old?.url){im.onerror=()=>{fallback()};im.src=old.url;im.hidden=false;msg.textContent='Обновление не удалось: '+e.message+' · Показано прежнее фото.'}else{await fallback();if(active())msg.textContent+=' · '+e.message}}}
+  finally{refresh.disabled=false}
+ }
+ load();
 }
 function thumb(parent,c,article,hasLocal=true){
  const img=E('img','',parent);img.className='fbsThumb';img.alt='Фото…';img.loading='lazy';img.dataset.fbsClient=c;img.dataset.fbsArticle=article;img.style.cursor='pointer';
@@ -422,7 +556,7 @@ function thumb(parent,c,article,hasLocal=true){
   if(typeof IntersectionObserver==='function'){if(!photoObserver)photoObserver=new IntersectionObserver(entries=>{for(const entry of entries)if(entry.isIntersecting){const el=entry.target;photoObserver.unobserve(el);if(el.isConnected)enqueuePhoto(el.dataset.fbsClient,el.dataset.fbsArticle)}},{rootMargin:'250px'});photoObserver.observe(img)}
   else enqueuePhoto(c,article);
  }
- if(hasLocal)dbRead('images',key(c,article)).then(blob=>{if(blob&&img.isConnected&&c===viewClient){const url=URL.createObjectURL(blob);thumbUrls.push(url);img.dataset.localPhoto=url;if(!photoEntry(c,article)?.url||!img.getAttribute('src'))paintPhoto(img,photoEntry(c,article)?.url?null:photoEntry(c,article))}}).catch(()=>{});
+ if(hasLocal&&!photoEntry(c,article)?.url)dbRead('images',key(c,article)).then(blob=>{if(blob&&img.isConnected&&c===viewClient){const url=URL.createObjectURL(blob);thumbUrls.push(url);img.dataset.localPhoto=url;if(!photoEntry(c,article)?.url||!img.getAttribute('src'))paintPhoto(img,photoEntry(c,article)?.url?null:photoEntry(c,article))}}).catch(()=>{});
 }
 
 function layoutButton(parent,c,items,repeat=false){
@@ -981,7 +1115,7 @@ function openBulkOriginals(c){
    r.error='';r.article=article;r.category=categoryEvidence(c,r.article,cats);cat.value=r.category;
    const g=bulkOriginalTargets(currentLines(c)).find(x=>x.article===article);
    sel.textContent=g?g.article+' · '+g.items[0].p.name+' ▾':'Выберите товар ▾';
-   const seq=++r.seq;photo.hidden=true;photo.removeAttribute('src');msg.textContent=r.article?'Загружаем фото…':'Выберите товар';
+   const seq=++r.seq;photo.hidden=true;photo.dataset.fbsClient=c;photo.dataset.fbsArticle=r.article;photo.removeAttribute('src');msg.textContent=r.article?'Загружаем фото…':'Выберите товар';
    if(r.article)(async()=>{
     try{const entry=await getCardEntry(c,r.article);if(!live()||seq!==r.seq)return;
      if(entry.url){photo.src=entry.url;photo.hidden=false;msg.textContent='Главное фото';photo.onerror=()=>{photo.hidden=true;msg.textContent='Фото не загрузилось'}}else msg.textContent='Фото недоступно';
@@ -1100,6 +1234,7 @@ async function sync(manual=false){
 window.fbsOpen=()=>{changeClient();show();refreshRegistry(viewClient).then(show).catch(e=>setStatus('База оригиналов: '+e.message));sync(true)};
 window.fbsRefresh=()=>sync(true);
 $('fbsPrintDpi').value=String(smallDpi());$('fbsPrintDpi').onchange=()=>{if(smallRun||smallTestDialog){$('fbsPrintDpi').value=String(smallDpi());return}try{localStorage.setItem('fbsPrintDpi',String(Number($('fbsPrintDpi').value)));scheduleAutoBackup();smallSay(viewClient,'Разрешение изменено. Подготовьте листы заново.')}catch(e){setStatus(e.message)}showSmallQueue()};
+$('fbsPhotoRefreshAll').onclick=refreshAllPhotos;
 $('fbsFilter').onchange=show;$('fbsSearch').oninput=show;
 $('fbsSearchClear').onclick=()=>{$('fbsSearch').value='';show()};
 $('fbsSearch').addEventListener('keydown',e=>{if(e.key==='Escape'&&$('fbsSearch').value){e.preventDefault();$('fbsSearch').value='';show()}});
