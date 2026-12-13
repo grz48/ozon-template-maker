@@ -696,15 +696,68 @@ async function smallPrepareOne(c,g,cut,dpi){
  return smallPrepareOriginal(c,o,g.items[0].r,cut,guard,undefined,dpi);
 }
 function smallSay(c,msg){smallMessageClient=c;smallMessage=msg;if(smallPanel&&c===viewClient)smallPanel.status.textContent=msg}
-async function smallRunGroups(c,groups,cut){
+
+const smallAutoKey=c=>'fbsSmallAuto:v1:'+c;
+let smallAutoTimer=null,smallAutoScanning=false,smallAutoAgain=false;
+const smallAutoFailures=new Map();
+const SMALL_AUTO_RETRY=5*60*1000;
+function smallAutoEnabled(c){try{return !!c&&localStorage.getItem(smallAutoKey(c))!=='0'}catch{return false}}
+function smallAutoSet(c,on){localStorage.setItem(smallAutoKey(c),on?'1':'0');try{scheduleAutoBackup()}catch{}}
+function smallAutoFailureKey(c,g,cut,dpi){return JSON.stringify([c,g.items[0].p.offer_id,cut,dpi,g.items[0].m?.sha256||'',groupSnapshot(g.items)])}
+function smallAutoNote(c,msg){if(smallPanel&&c===viewClient)smallPanel.autoStatus.textContent=msg}
+function smallAutoContext(c,cut,dpi){return !!c&&c===viewClient&&c===ptClient()&&!window.backupRestoring&&!document.hidden&&smallAutoEnabled(c)&&['white','black'].includes(cut)&&smallCut(c)===cut&&smallDpi()===dpi&&!!lastRun&&Date.now()-lastRun<=120000&&!!$('sellerToken').value.trim()}
+function smallAutoSchedule(){
+ if(!smallAutoEnabled(viewClient)||document.hidden)return;
+ if(smallAutoScanning){smallAutoAgain=true;return}
+ if(smallAutoTimer!==null||smallRun||smallTestDialog)return;
+ smallAutoTimer=setTimeout(()=>{smallAutoTimer=null;smallAutoTick().catch(e=>smallAutoNote(viewClient,'Автоподготовка: '+e.message))},350);
+}
+async function smallAutoTick(){
+ const c=viewClient,cut=smallCut(c),dpi=smallDpi();
+ if(!smallAutoEnabled(c)||smallAutoScanning||smallRun||smallTestDialog||busy||document.hidden)return;
+ if(!cut){smallAutoNote(c,'Выберите белые или чёрные линии реза один раз, чтобы включить автоматическую подготовку.');return}
+ if(!smallAutoContext(c,cut,dpi)){smallAutoNote(c,'Ожидаем актуальную загрузку заказов Ozon.');return}
+ smallAutoScanning=true;smallAutoAgain=false;
+ try{
+  const groups=smallGroups(c),engine=smallScriptUrl(),todo=[],seen=new Set();let ready=0,deferred=0;
+  for(const [k,v] of smallAutoFailures)if(v<=Date.now())smallAutoFailures.delete(k);
+  if(!groups.length){smallAutoNote(c,'Нет заказов 10×7, готовых к расчёту.');return}
+  smallAutoNote(c,'Проверяем сохранённые листы · '+groups.length+' партий…');
+  for(const g of groups){
+   if(!smallAutoContext(c,cut,dpi)||smallRun||smallTestDialog||busy)return;
+   const l=g.items[0],article=l.p.offer_id,k=smallCacheKey(c,article,cut,dpi);
+   if(seen.has(k))continue;seen.add(k);
+   const fk=smallAutoFailureKey(c,g,cut,dpi);
+   try{
+    const v=await smallCacheRead(k);
+    if(!smallAutoContext(c,cut,dpi)||smallRun||smallTestDialog||busy)return;
+    if(!smallCurrent(c,g))continue;
+    let hash=l.m.sha256;
+    if(v&&!hash){const o=await smallReadOriginal(c,article);hash=o.hash}
+    if(smallValidCache(v,hash,engine)){
+     try{await smallCheckPng(v.blob,dpi);ready++;smallAutoFailures.delete(fk);continue}catch{}
+    }
+    if(smallAutoFailures.has(fk)){deferred++;continue}
+    todo.push(g);
+   }catch(e){smallAutoFailures.set(fk,Date.now()+SMALL_AUTO_RETRY);deferred++;smallAutoNote(c,'Ошибка чтения листа '+article+': '+e.message+' · повтор через 5 минут.')}
+  }
+  if(!smallAutoContext(c,cut,dpi)||smallRun||smallTestDialog||busy)return;
+  if(todo.length){
+   smallAutoNote(c,'Сохранено '+ready+' · автоматически готовим '+todo.length+(deferred?' · ожидают повтора '+deferred:'')+'.');
+   await smallRunGroups(c,todo,cut,true);
+  }else smallAutoNote(c,deferred?'Готовых PNG: '+ready+' · ошибок/ожидают повтора: '+deferred+'. Повтор при следующей сверке после 5 минут. Можно подготовить вручную.':'Все нужные PNG сохранены ('+ready+'). Новые заказы будут обработаны автоматически.');
+ }finally{smallAutoScanning=false;if(smallAutoAgain){smallAutoAgain=false;smallAutoSchedule()}}
+}
+
+async function smallRunGroups(c,groups,cut,automatic=false){
  if(smallRun||smallTestDialog||!fresh(c)||!['white','black'].includes(cut)||cut!==smallCut(c)||!groups.length)return;
- const dpi=smallDpi(),job={c,cut,dpi,cancel:false};smallRun=job;let made=0,reused=0,errors=[];
- smallSay(c,'Подготовка: 0 / '+groups.length);showSmallQueue();
+ const dpi=smallDpi(),job={c,cut,dpi,cancel:false,automatic};smallRun=job;let made=0,reused=0,errors=[];
+ smallSay(c,(automatic?'Автоподготовка: ':'Подготовка: ')+'0 / '+groups.length);showSmallQueue();
  try{
   for(const g of groups){
-   if(job.cancel||c!==viewClient||c!==ptClient()||smallCut(c)!==cut||smallDpi()!==dpi||window.backupRestoring)break;
+   if(job.cancel||c!==viewClient||c!==ptClient()||smallCut(c)!==cut||smallDpi()!==dpi||window.backupRestoring||automatic&&(!smallAutoContext(c,cut,dpi)||busy))break;
    const article=g.items[0].p.offer_id;smallSay(c,'Подготовка '+article+' · '+(made+reused+errors.length+1)+' / '+groups.length);
-   try{if(!smallCurrent(c,g))throw Error('Заказы изменились');const r=await smallPrepareOne(c,g,cut,dpi);if(r.reused)reused++;else made++}catch(e){errors.push(article+': '+e.message)}
+   try{if(!smallCurrent(c,g))throw Error('Заказы изменились');const r=await smallPrepareOne(c,g,cut,dpi);smallAutoFailures.delete(smallAutoFailureKey(c,g,cut,dpi));if(r.reused)reused++;else made++}catch(e){errors.push(article+': '+e.message);if(automatic)smallAutoFailures.set(smallAutoFailureKey(c,g,cut,dpi),Date.now()+SMALL_AUTO_RETRY)}
   }
  }finally{
   smallRun=null;smallSay(c,'Новых листов: '+made+' · Из сохранённых: '+reused+(job.cancel?' · Остановлено':'')+(errors.length?' · Ошибок: '+errors.length+' — '+errors.join('; '):'')+'. Печатные статусы не изменены.');showSmallQueue();
@@ -927,24 +980,29 @@ function ensureSmallPanel(){
  const panel=E('details','');panel.className='panel fbsCompactGroup';panel.id='fbsSmallGroup';$('fbsQueue').parentElement.before(panel);
  const summary=E('summary','',panel);E('strong','Подготовка к печати · 10×7',summary);const count=E('small','Наклейки 10×7',summary);
  E('small','16 в комплекте · 8 на А4 · один PNG на артикул.',panel);
+ const autoBox=E('div','',panel);autoBox.className='fbsSmallAutoBox';const autoLabel=E('label','',autoBox),auto=E('input','',autoLabel);auto.type='checkbox';auto.setAttribute('aria-label','Автоматически готовить листы 10×7');E('strong','Автоматически готовить листы',autoLabel);E('small','После получения заказов, пока программа открыта. Печать и отметки — только вручную.',autoBox);const autoStatus=E('p','',autoBox);autoStatus.setAttribute('role','status');
+ auto.onchange=()=>{const c=viewClient;try{smallAutoSet(c,auto.checked);if(!auto.checked&&smallRun?.automatic){smallRun.cancel=true;smallSay(c,'Автоподготовка остановится после текущего листа.')}if(auto.checked){smallAutoFailures.clear();smallAutoNote(c,'Автоподготовка включена.');}showSmallQueue()}catch(e){auto.checked=smallAutoEnabled(c);smallAutoNote(c,e.message)}};
  const status=E('p','',panel);status.setAttribute('role','status');const body=E('div','',panel);
  const tests=E('details','');tests.className='panel fbsCompactGroup';tests.id='fbsTests';$('fbsRuleGroup').after(tests);
  const ts=E('summary','',tests);E('strong','Тестирование',ts);E('small','Проверка раскладки без настоящих заказов',ts);
  const actions=E('div','',tests);actions.className='fbsTestActions';
  const test=B(actions,'Тестовая раскладка по артикулу',smallTestOpen);
  const multi=B(actions,'Тестовый заказ · несколько товаров',smallMultiOpen);
- smallPanel={panel,count,status,body,test,multi};return smallPanel;
+ smallPanel={panel,count,status,body,test,multi,auto,autoStatus,autoClient:''};return smallPanel;
 }
 function showSmallQueue(){
  const dpi=smallDpi();$('fbsPrintDpi').value=String(dpi);$('fbsPrintDpi').disabled=!!smallRun||!!smallTestDialog;
  const ui=ensureSmallPanel(),c=viewClient,cut=smallCut(c),groups=smallGroups(c),lines=currentLines(c),unconfigured=lines.filter(l=>l.left&&!l.ready);
- ui.body.replaceChildren();ui.test.disabled=ui.multi.disabled=!!smallRun||!!smallTestDialog;ui.status.textContent=smallMessageClient===c?smallMessage:'';
+ ui.body.replaceChildren();ui.test.disabled=ui.multi.disabled=!!smallRun||!!smallTestDialog;
+ ui.auto.checked=smallAutoEnabled(c);ui.auto.disabled=!c||window.backupRestoring;
+ if(ui.autoClient!==c){ui.autoClient=c;ui.autoStatus.textContent=''}
+ if(!ui.auto.checked)smallAutoNote(c,'Автоподготовка выключена. Готовые листы сохранены.');else if(!cut)smallAutoNote(c,'Выберите цвет линий реза один раз.');else if(!ui.autoStatus.textContent)smallAutoNote(c,'Ожидаем проверку очереди…');ui.status.textContent=smallMessageClient===c?smallMessage:'';
  ui.count.textContent=groups.length+' партий · '+sum(groups,g=>g.units)+' компл. · '+sum(groups,g=>g.sheets)+' листов А4'+(smallRun?' · подготовка…':'');
  const controls=E('div','',ui.body);controls.className='fbsActions';
  const select=E('select','',controls);E('option','Выберите линии реза',select).value='';E('option','Белые линии',select).value='white';E('option','Чёрные линии',select).value='black';select.value=cut;select.disabled=!!smallRun;
  select.onchange=()=>{try{localStorage.setItem(smallCutKey(c),select.value);scheduleAutoBackup();smallSay(c,'');showSmallQueue()}catch(e){smallSay(c,e.message)}};
  const start=B(controls,'Подготовить все 10×7',()=>smallRunGroups(c,groups,cut));start.disabled=!!smallRun||!cut||!groups.length;
- if(smallRun)B(controls,'Остановить после текущего листа',()=>{smallRun.cancel=true;smallSay(c,'Остановка после текущего листа…')});
+ if(smallRun)B(controls,'Остановить после текущего листа',()=>{smallRun.cancel=true;if(smallRun.automatic){try{smallAutoSet(c,false);ui.auto.checked=false;smallAutoNote(c,'Автоподготовка выключена.')}catch(e){smallAutoNote(c,e.message)}}smallSay(c,'Остановка после текущего листа…')});
  if(!groups.length)E('p','Нет готовых к расчёту партий 10×7. Привяжите оригинал и задайте правило категории: 7×10 см, 16 / 8, А4.',ui.body);
  if(unconfigured.length)E('small','Без исходника или правил: '+unconfigured.length+' позиций всех форматов. Они показаны в общей очереди и не включены в расчёт 10×7.',ui.body);
  for(const g of groups){
@@ -965,6 +1023,7 @@ function showSmallQueue(){
    if(ready)prepare.textContent='Проверить / использовать лист';
   }).catch(e=>{if(tag.isConnected)tag.textContent='Не удалось проверить лист: '+e.message});
  }
+ smallAutoSchedule();
 }
 function smallQueueButton(parent){B(parent,'В очередь 10×7',()=>{const ui=ensureSmallPanel();ui.panel.open=true;ui.panel.scrollIntoView({behavior:'smooth',block:'start'})})}
 
@@ -1229,7 +1288,7 @@ async function sync(manual=false){
  if(client!==ptClient()||token!==$('sellerToken').value.trim())throw Error('Магазин изменился');
  const changed=JSON.stringify(records)!==JSON.stringify(result.records);records=result.records;lastRun=Date.now();let storageError='';try{localStorage.setItem(cacheKey(client),JSON.stringify({records,at:lastRun}));if(changed)scheduleAutoBackup()}catch(e){storageError=' · Не удалось сохранить кэш: '+e.message}
  await refreshRegistry(client);setStatus('Обновлено: '+time(lastRun)+(result.excluded?' · Исключено не-FBS / неопределённых: '+result.excluded:'')+storageError);show();
- }catch(e){setStatus('Ошибка получения заказов: '+e.message+' · прежние данные не являются актуальными.');lastRun=0;show()}finally{busy=false;$('fbsRefresh').disabled=false}
+ }catch(e){setStatus('Ошибка получения заказов: '+e.message+' · прежние данные не являются актуальными.');lastRun=0;show()}finally{busy=false;$('fbsRefresh').disabled=false;smallAutoSchedule()}
 }
 window.fbsOpen=()=>{changeClient();show();refreshRegistry(viewClient).then(show).catch(e=>setStatus('База оригиналов: '+e.message));sync(true)};
 window.fbsRefresh=()=>sync(true);
@@ -1241,6 +1300,6 @@ $('fbsSearch').addEventListener('keydown',e=>{if(e.key==='Escape'&&$('fbsSearch'
 $('fbsDays').onchange=()=>sync(true);
 $('fbsAuto').checked=localStorage.getItem('fbsAuto')!=='0';$('fbsAuto').onchange=()=>{localStorage.setItem('fbsAuto',$('fbsAuto').checked?'1':'0');scheduleAutoBackup();if($('fbsAuto').checked)sync(true)};
 setInterval(()=>{if($('fbsAuto').checked&&!document.hidden&&ptClient()&&$('sellerToken').value.trim())sync()},60000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&$('fbsAuto').checked&&$('fbsSection').classList.contains('active'))sync()});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){if($('fbsAuto').checked&&$('fbsSection').classList.contains('active'))sync();smallAutoSchedule()}});
 $('sellerClient').addEventListener('change',()=>{changeClient();show()});
 })();
