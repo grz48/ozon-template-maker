@@ -33,7 +33,7 @@ async function saveSources(client,rows,progress=()=>{}){
   const previous=await dbRead('meta',meta.key),oldBlob=await dbRead('images',meta.key);
   if(oldBlob&&await originalHash(oldBlob)!==hash)throw Error('Для артикула '+article+' уже сохранён другой оригинал. Перезапись запрещена.');
   if(previous?.sha256&&previous.sha256!==hash)throw Error('Артикул '+article+' уже связан с другим оригиналом. Перезапись запрещена.');
-  if(previous){meta.created=previous.created??meta.created;if(previous.previousHashes)meta.previousHashes=previous.previousHashes;if(previous.previousOriginal)meta.previousOriginal=previous.previousOriginal}
+  if(previous){meta.created=previous.created??meta.created;if(previous.previousHashes)meta.previousHashes=previous.previousHashes;if(previous.previousOriginal)meta.previousOriginal=previous.previousOriginal;if(previous.previousOriginals)meta.previousOriginals=previous.previousOriginals;if(previous.updated)meta.updated=previous.updated}
   prepared.push({row,source,meta,blob,prior:JSON.stringify(previous??null),hadBlob:!!oldBlob});
   progress(prepared.length,rows.length,'Проверено исходников: '+prepared.length+' / '+rows.length);
  }
@@ -127,6 +127,11 @@ async function exportOriginalFolder(root,oldEntries,progress=()=>{}){
   if(!blob)throw Error('Нет локального файла для '+m.article);
   const sha=m.sha256||await originalHash(blob),entry=backupEntry(m,blob,sha);
   entries.push(entry);blobs.set(entry.file,{entry,blob});
+  for(const p of Array.isArray(m.previousOriginals)?m.previousOriginals:m.previousOriginal?[m.previousOriginal]:[]){
+   if(!p||!/^[a-f0-9]{64}$/.test(p.sha256)||typeof p.mime!=='string'||!p.mime.startsWith('image/')||!Number.isSafeInteger(p.size)||p.size<1)continue;
+   const oldBlob=snap.blobs.get(libraryArchiveKey(m.client,m.article,p.sha256));
+   if(oldBlob){if(oldBlob.size!==p.size||oldBlob.type!==p.mime||await originalHash(oldBlob)!==p.sha256)throw Error('Повреждена предыдущая версия '+m.article);const archiveEntry={...p,article:m.article,file:packedBackupName(p)};blobs.set(archiveEntry.file,{entry:archiveEntry,blob:oldBlob})}
+  }
  }
  validateBackupEntries(entries);
  const replaced=oldEntries!==undefined?assertBackupCoverage(oldEntries,entries):[];
@@ -269,7 +274,7 @@ function openRule(cat){if(cat&&[...ruleUI.category.options].some(x=>x.value===ca
 function fresh(c){if(window.backupRestoring||busy||c!==ptClient()||!lastRun||Date.now()-lastRun>120000||!$('sellerToken').value.trim()){setStatus('Сначала обновите заказы.');return false}return true}
 function currentLines(c){const st=states(c);return pendingLines(records,registry,st).map(l=>enrich(l,readRules(c),st))}
 function markPrinted(c,l){if(!fresh(c))return;let latest=currentLines(c).find(x=>x.key===l.key);if(!latest?.ready||!latest.left)return;const answer=prompt('Сколько ПОЛНЫХ заказанных комплектов/товаров напечатано? Один комплект: '+latest.r.pack+' шт. Осталось '+latest.left+' комплектов/товаров.',String(latest.left));if(answer===null||!/^\d+$/.test(answer))return;const n=Number(answer);if(!fresh(c))return;latest=currentLines(c).find(x=>x.key===l.key);if(!latest?.ready||!Number.isSafeInteger(n)||n<1||n>latest.left)return;const st=states(c);st[l.key]={printed:latest.done+n,rule:latest.r,at:Date.now()};try{localStorage.setItem(stateKey(c),JSON.stringify(st));scheduleAutoBackup();show()}catch(e){setStatus('Не удалось сохранить отметку: '+e.message)}}
-function groupSnapshot(items){return JSON.stringify(items.map(l=>[l.key,l.left,l.done,l.p.quantity,l.r.width,l.r.height,l.r.orientation,l.r.pack,l.r.perSheet,l.r.sheet,l.r.paper]).sort((a,b)=>a[0].localeCompare(b[0])))}
+function groupSnapshot(items){return JSON.stringify(items.map(l=>[l.key,l.left,l.done,l.p.quantity,l.r.width,l.r.height,l.r.orientation,l.r.pack,l.r.perSheet,l.r.sheet,l.r.paper,l.m?.sha256||'']).sort((a,b)=>a[0].localeCompare(b[0])))}
 function markGroupPrinted(c,g){
  if(!fresh(c))return;const snap=groupSnapshot(g.items),find=()=>productionGroups(currentLines(c)).flatMap(x=>x.products).find(x=>x.key===g.key);const first=find();if(!first||groupSnapshot(first.items)!==snap){setStatus('Очередь изменилась. Проверьте актуальные задания.');show();return}
  if(!confirm('Подтвердить, что ВСЕ '+g.sheets+' листов ('+g.pieces+' изделий) для '+new Set(g.items.map(l=>l.post.posting_number)).size+' отправлений действительно напечатаны? Это только локальная отметка.'))return;
@@ -434,7 +439,7 @@ function paintPhoto(img,entry){
  else{img.removeAttribute('src');img.alt=entry?'Нет фото':'Фото…';img.title=entry?.error?'Не удалось получить фото Ozon; повтор при обновлении':'Фото карточки Ozon'}
 }
 
-function repaintPhotos(c,a){for(const img of document.querySelectorAll('#fbsSection img[data-fbs-article],.fbsBulkPicker img[data-fbs-article],.fbsBulkDialog img[data-fbs-article]'))if(img.dataset.fbsClient===c&&img.dataset.fbsArticle===a)paintPhoto(img,photoEntry(c,a))}
+function repaintPhotos(c,a){for(const img of document.querySelectorAll('#fbsSection img[data-fbs-article],.fbsBulkPicker img[data-fbs-article],.fbsBulkDialog img[data-fbs-article],.fbsLibraryDetail img[data-fbs-article]'))if(img.dataset.fbsClient===c&&img.dataset.fbsArticle===a){const entry=photoEntry(c,a);paintPhoto(img,entry);if(img.closest('.fbsLibraryDetail')&&entry?.url){img.hidden=false;const note=img.parentElement.querySelector('.fbsLibraryPhotoStatus');if(note)note.textContent=entry.cached?'Из кэша · '+time(entry.updated):'Фото Ozon'}}}
 async function performPhotoBatch(c,articles,force){
  const out=new Map(),missing=[],previous=new Map(),token=$('sellerToken').value.trim();
  const guard=()=>photoGuard(c,token);
@@ -1300,7 +1305,8 @@ async function libraryReplace(c,m,file,old,guard){
   if(currentLines(c).some(l=>l.p.offer_id===m.article&&l.done>0))throw Error('Есть активный заказ с отметкой печати этого товара. Сначала завершите его.');
   const previousHashes=[...new Set([...(Array.isArray(m.previousHashes)?m.previousHashes.filter(h=>/^[a-f0-9]{64}$/.test(h)):[]),oldHash])].filter(h=>h!==sha);
   const archive={sha256:oldHash,filename:m.filename||m.article,mime:old.type,size:old.size,at:Date.now()};
-  const next={...m,filename:file.name,relativePath:'',lastModified:file.lastModified,size:file.size,mime:file.type,sha256:sha,updated:Date.now(),previousHashes,previousOriginal:archive};
+  const history=[archive,...(Array.isArray(m.previousOriginals)?m.previousOriginals:m.previousOriginal?[m.previousOriginal]:[])].filter((v,j,arr)=>v&&/^[a-f0-9]{64}$/.test(v.sha256)&&v.sha256!==sha&&arr.findIndex(x=>x?.sha256===v.sha256)===j);
+  const next={...m,filename:file.name,relativePath:'',lastModified:file.lastModified,size:file.size,mime:file.type,sha256:sha,updated:Date.now(),previousHashes,previousOriginal:archive,previousOriginals:history};
   const db=await openDb();guard();
   await new Promise((ok,no)=>{
    const tx=db.transaction(['meta','images'],'readwrite'),ms=tx.objectStore('meta'),bs=tx.objectStore('images');let reason;
@@ -1317,7 +1323,7 @@ async function libraryReplace(c,m,file,old,guard){
   });
   const saved=await dbRead('images',k),previous=await dbRead('images',libraryArchiveKey(c,m.article,oldHash));
   if(!saved||!previous||await originalHash(saved)!==sha||await originalHash(previous)!==oldHash)throw Error('Не удалось подтвердить замену; проверьте реестр');
-  scheduleAutoBackup();return next;
+  try{scheduleAutoBackup()}catch{}return next;
  }finally{libraryWriting=false;bindingOriginals.delete(k)}
 }
 function openOriginalLibrary(){
@@ -1404,12 +1410,19 @@ async function openLibraryOriginal(c,initial,onChange){
  const pictures=E('div','',dlg);pictures.className='fbsBulkPictures fbsLibraryCompare';
  const left=E('div','',pictures);E('small','Оригинал для печати',left);const original=E('img','',left);original.hidden=true;original.alt='Оригинальный эскиз';
  const right=E('div','',pictures);E('small','Первый слайд Ozon',right);const photo=E('img','',right);photo.hidden=true;photo.alt='Карточка Ozon';photo.dataset.fbsClient=c;photo.dataset.fbsArticle=initial.article;B(right,'Открыть фото Ozon',()=>showCardPhoto(c,initial.article,false));
- const photoStatus=E('small','Читаем миниатюру…',right);
+ const photoStatus=E('small','Читаем миниатюру…',right);photoStatus.className='fbsLibraryPhotoStatus';photo.onclick=()=>showCardPhoto(c,initial.article,false);
  const status=E('p','Читаем оригинал…',dlg);status.setAttribute('role','status');
  const download=B(dlg,'Скачать оригинал',()=>{if(blob&&live())libraryDownload(blob,m.filename)});download.disabled=true;
  const printInfo=E('p','',dlg),backupStatus=E('p','',dlg);
  const verify=B(dlg,'Проверить файл в резервной копии',verifyCopy);verify.disabled=true;
- const oldDownload=B(dlg,'Скачать предыдущую версию',async()=>{try{const p=m.previousOriginal,b=await dbRead('images',libraryArchiveKey(c,m.article,p.sha256));if(!live())return;if(!b||await originalHash(b)!==p.sha256)throw Error('Предыдущая версия отсутствует в браузере');libraryDownload(b,p.filename)}catch(e){status.textContent=e.message}});oldDownload.hidden=true;
+ const historyBox=E('details','',dlg);historyBox.className='fbsLibraryReplace';E('summary','Предыдущие версии оригинала',historyBox);
+ const historyPick=E('select','',historyBox);historyPick.setAttribute('aria-label','Предыдущая версия');historyBox.hidden=true;
+ const oldDownload=B(historyBox,'Скачать выбранную версию',async()=>{try{
+  const p=(m.previousOriginals||[m.previousOriginal]).find(x=>x?.sha256===historyPick.value);if(!p)throw Error('Выберите версию');
+  let b=await dbRead('images',libraryArchiveKey(c,m.article,p.sha256));if(!live())return;
+  if(!b){const folder=backupFolder;if(!folder)throw Error('Версия отсутствует в браузере');if(await folder.requestPermission({mode:'read'})!=='granted')throw Error('Нет доступа к папке');const dir=await folder.getDirectoryHandle(backupImageDir);const entry={...p,file:packedBackupName(p)};let saved=await backupFile(dir,entry.file);if(!saved){entry.file=legacyBackupName(p);saved=await backupFile(dir,entry.file)}b=await unpackBackup(saved,entry)}
+  if(!live())return;if(!b||await originalHash(b)!==p.sha256)throw Error('Предыдущая версия отсутствует или повреждена');libraryDownload(b,p.filename)
+ }catch(e){if(live())status.textContent=e.message}});
  const replaceBox=E('details','',dlg);replaceBox.className='fbsLibraryReplace';E('summary','Заменить оригинал (осторожно)',replaceBox);E('p','Только для исправления эскиза. Старый файл останется в локальном архиве. Готовые листы с прежним хешем не будут использованы. Карточка Ozon не изменится.',replaceBox);
  const picker=E('input','',replaceBox);picker.type='file';picker.accept='image/*';picker.setAttribute('aria-label','Новый оригинал');picker.disabled=true;const newPreview=E('img','',replaceBox);newPreview.hidden=true;newPreview.alt='Новый оригинал';
  const replace=B(replaceBox,'Заменить после проверки',replaceNow);replace.disabled=true;
@@ -1427,7 +1440,8 @@ async function openLibraryOriginal(c,initial,onChange){
    if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(blob);original.src=url;original.hidden=false;original.onclick=()=>{const p=E('dialog','',document.body);p.className='fbsPhotoDialog';B(p,'Закрыть ×',()=>p.close());const im=E('img','',p);im.src=url;im.alt='Оригинал';p.addEventListener('close',()=>p.remove(),{once:true});p.showModal()};
    const sha=await originalHash(blob);guard();if(m.sha256&&sha!==m.sha256)throw Error('Контрольная сумма не совпадает');
    metaInfo.textContent='Артикул: '+m.article+' · '+(m.category||'Без категории')+' · '+m.filename+' · '+librarySize(blob.size)+' · Добавлен: '+time(m.created)+(m.updated?' · Изменён: '+time(m.updated):'');
-   status.textContent='✓ Оригинал сохранён, контрольная сумма проверена';oldDownload.hidden=!m.previousOriginal;printInfo.textContent=await libraryReady(m);guard();
+   status.textContent='✓ Оригинал сохранён, контрольная сумма проверена';const versions=(m.previousOriginals||[m.previousOriginal]).filter(Boolean);historyBox.hidden=!versions.length;historyPick.replaceChildren();for(const p of versions)E('option',time(p.at)+' · '+p.filename,historyPick).value=p.sha256;
+   try{printInfo.textContent=await libraryReady(m)}catch(e){printInfo.textContent='Проверка PNG: '+e.message}guard();
   }catch(e){if(live()){status.textContent=e.message;blob=null}}finally{lock(false)}
  }
  async function verifyCopy(){
@@ -1448,8 +1462,8 @@ async function openLibraryOriginal(c,initial,onChange){
   if(prompt('Внимание: замена оригинала изменит будущую печать. Старый файл будет сохранён в браузере. Введите точный артикул '+m.article+' для подтверждения.','')!==m.article)return;
   lock(true);try{
    guard();const next=await libraryReplace(c,m,cfile,blob,guard);guard();
-   m=next;selected=null;picker.value='';if(newUrl)URL.revokeObjectURL(newUrl);newUrl='';newPreview.hidden=true;backupStatus.textContent='После замены проверьте резервное копирование.';
-   await refreshRegistry(c);show();onChange();await load();if(blob&&live())status.textContent='✓ Новый оригинал сохранён. Предыдущий доступен для скачивания.';
+   const changed=next.sha256!==m.sha256;m=next;selected=null;picker.value='';if(newUrl)URL.revokeObjectURL(newUrl);newUrl='';newPreview.hidden=true;backupStatus.textContent='После замены проверьте резервное копирование.';
+   await refreshRegistry(c);show();onChange();await load();if(blob&&live())status.textContent=changed?'✓ Новый оригинал сохранён. Предыдущий доступен для скачивания.':'Выбранный файл совпадает с текущим оригиналом. Изменений нет.';
   }catch(e){if(live())status.textContent='Замена: '+e.message}finally{lock(false);smallAutoSchedule()}
  }
  dlg.showModal();load();
