@@ -1326,6 +1326,29 @@ async function libraryReplace(c,m,file,old,guard){
   try{scheduleAutoBackup()}catch{}return next;
  }finally{libraryWriting=false;bindingOriginals.delete(k)}
 }
+function libraryPrint(c,items){
+ const dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog fbsLibraryDetail';
+ const live=()=>dlg.open&&c===ptClient()&&c===viewClient&&!window.backupRestoring;
+ const urls=[],files=[];let running=false,complete=false;
+ const head=E('div','',dlg);head.className='fbsBulkHead';E('h3','Подготовка печати',head);B(head,'Закрыть ×',()=>dlg.close());
+ const controls=E('div','',dlg),status=E('p','',dlg),results=E('div','',dlg);
+ const inputs=items.map(item=>{const box=E('div','',controls);E('p',item.m.name||item.m.article,box);const r=item.r||readRules(c)[categoryKey(item.m.category||'')];const q=E('input','',box);q.type='number';q.min='1';q.step='1';q.value=String(item.qty||1);q.setAttribute('aria-label','Количество комплектов');const label=E('p','',box);return {item,r,q,label}});
+ function calc(){let total=0;for(const x of inputs){const p=planLine(Number(x.q.value),x.r);x.label.textContent=p&&p.sheets?p.pieces+' шт. · '+p.sheets+' листов · '+x.r.sheet:'Нет правила или неверное количество';total+=p?.sheets||0}return total}
+ for(const x of inputs)x.q.oninput=calc;calc();
+ async function share(list){try{if(!live())return;if(!navigator.share||!navigator.canShare?.({files:list}))throw Error('Передача недоступна. Скачайте PNG.');await navigator.share({files:list});if(live())status.textContent='Передача завершена. Физическая печать не подтверждена.'}catch(e){if(live()&&e.name!=='AbortError')status.textContent=e.message}}
+ const all=B(dlg,'Передать все листы',()=>share(files.slice()));all.disabled=true;
+ const dl=B(dlg,'Скачать все PNG',()=>{for(const f of files)libraryDownload(f,f.name)});dl.disabled=true;
+ const start=B(controls,'Сформировать листы',async()=>{
+  if(running||!live())return;const total=calc();if(!total||total>30||inputs.some(x=>!planLine(Number(x.q.value),x.r)?.sheets)){status.textContent='Проверьте правила и количество. За один раз до 30 листов.';return}
+  running=true;complete=false;start.disabled=true;all.disabled=dl.disabled=true;for(const x of inputs)x.q.disabled=true;
+  for(const u of urls)URL.revokeObjectURL(u);urls.length=files.length=0;results.replaceChildren();
+  try{const dpi=smallDpi();for(const x of inputs){if(!live())return;const m=await dbRead('meta',x.item.m.key);const source=await dbRead('images',x.item.m.key);if(!m||!source?.size||m.sha256!==x.item.m.sha256)throw Error('Оригинал изменился или отсутствует: '+x.item.m.article);
+   const cut=smallRule(x.r)?smallCut(c):'';await window.stickerRenderFbs(source,x.r,Number(x.q.value)*x.r.pack,async(b,i)=>{if(!live())throw Error('Подготовка остановлена');const f=new File([b],m.article+'_'+(files.length+1)+'.png',{type:'image/png'});files.push(f);const u=URL.createObjectURL(f);urls.push(u);const box=E('div','',results);E('p',m.article+' · лист '+i+' · '+dpi+' DPI',box);const im=E('img','',box);im.src=u;im.style='width:100%;max-height:420px;object-fit:contain;background:white';B(box,'Передать лист',()=>share([f]));B(box,'Скачать PNG',()=>libraryDownload(f,f.name));status.textContent='Подготовлено '+files.length+' из '+total;},{dpi,...(cut?{cut}:{})});}
+   if(live()){complete=true;status.textContent='Готово: '+files.length+' листов. Выберите передачу в Epson.'}
+  }catch(e){if(live())status.textContent='Ошибка: '+e.message+'; готовые листы доступны отдельно.'}finally{running=false;if(live()){start.disabled=false;for(const x of inputs)x.q.disabled=false;all.disabled=!complete;dl.disabled=!complete}}
+ });
+ dlg.addEventListener('close',()=>{for(const u of urls)URL.revokeObjectURL(u);urls.length=files.length=0;dlg.remove()},{once:true});dlg.showModal();
+}
 function openOriginalLibrary(){
  changeClient();const c=viewClient;
  if(!c||c!==ptClient()){setStatus('Сначала подключите магазин Ozon');return}
@@ -1333,12 +1356,12 @@ function openOriginalLibrary(){
  const dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog';dlg.setAttribute('aria-label','База оригиналов');originalLibraryDialog=dlg;
  const top=E('div','',dlg);top.className='fbsLibraryTop';const head=E('div','',top);head.className='fbsBulkHead';E('h3','База оригиналов',head);B(head,'Закрыть ×',()=>dlg.close());
  const stats=E('p','Читаем локальную базу…',top);stats.setAttribute('role','status');
- const searchWrap=E('div','',top);searchWrap.className='fbsBulkSearch';const search=E('input','',searchWrap);search.type='text';search.placeholder='Название, артикул, имя файла';search.setAttribute('aria-label','Поиск оригиналов');search.autocomplete='off';const clear=B(searchWrap,'×',()=>{search.value='';render(true);search.focus()});clear.setAttribute('aria-label','Очистить поиск');clear.hidden=true;
+ const searchWrap=E('div','',top);searchWrap.className='fbsBulkSearch';const search=E('input','',searchWrap);search.type='text';search.placeholder='Название, артикул, номер заказа, имя файла';search.setAttribute('aria-label','Поиск оригиналов');search.autocomplete='off';const clear=B(searchWrap,'×',()=>{search.value='';render(true);search.focus()});clear.setAttribute('aria-label','Очистить поиск');clear.hidden=true;
  const filters=E('div','',top);filters.className='fbsLibraryFilters';
  const cat=E('select','',filters);cat.setAttribute('aria-label','Категория');E('option','Все категории',cat).value='*';
  const order=E('select','',filters);order.setAttribute('aria-label','Сортировка');for(const [v,t] of [['recent','Сначала новые'],['name','По названию'],['size','По размеру']])E('option',t,order).value=v;
  const tools=E('div','',top);tools.className='fbsLibraryFilters';const reload=B(tools,'Обновить список',load);const check=B(tools,'Проверить копию',checkBackup);
- const backupInfo=E('small','Резервная копия: не проверена',top),count=E('small','',top);
+ const backupInfo=E('small','Резервная копия: не проверена',top),count=E('small','',top);const storageInfo=E('small','',top);
  const rows=E('div','',dlg);rows.className='fbsLibraryRows';const more=B(dlg,'Показать ещё',()=>{limit+=24;render(false)});more.hidden=true;
  let entries=[],manifest=null,limit=24,seq=0,urls=[],loading=false,closed=false,backupBusyLocal=false,manifestFolder=null;
  const live=()=>!closed&&dlg.open&&c===ptClient()&&c===viewClient&&!window.backupRestoring;
@@ -1348,7 +1371,9 @@ function openOriginalLibrary(){
   if(reset){limit=24;dlg.scrollTop=0}const pass=++seq;clearUrls();rows.replaceChildren();clear.hidden=!search.value;
   if(!live()){count.textContent='Магазин изменился. Закройте окно.';more.hidden=true;return}
   if(manifestFolder&&manifestFolder!==backupFolder){manifest=null;manifestFolder=null;backupInfo.textContent='Папка изменилась. Проверьте копию повторно.'}
-  const found=libraryFilter(entries,search.value,cat.value,order.value);
+  const query=search.value.trim();const matching=query?records.filter(p=>p.order_number===query||p.posting_number===query):[];const quantities=new Map();for(const p of matching)for(const v of p.products)quantities.set(v.offer_id,(quantities.get(v.offer_id)||0)+v.quantity);
+  const found=matching.length?libraryFilter(entries.filter(m=>quantities.has(m.article)),'',cat.value,order.value):libraryFilter(entries,search.value,cat.value,order.value);
+  if(matching.length){const allItems=entries.filter(m=>quantities.has(m.article)).map(m=>({m,qty:quantities.get(m.article)}));const missing=[...quantities.keys()].filter(a=>!entries.some(m=>m.article===a));if(missing.length)E('p','Нет оригиналов: '+missing.join(', '),rows);const b=B(rows,'Распечатать весь заказ',()=>libraryPrint(c,allItems));b.disabled=!!missing.length||!allItems.length;}
   count.textContent='Найдено: '+found.length+' из '+entries.length+' · показано '+Math.min(limit,found.length);
   stats.textContent=entries.length+' оригиналов · '+librarySize(entries.reduce((n,m)=>n+(Number(m.size)||0),0))+' исходных файлов';
   if(!found.length)E('p',entries.length?'Нет совпадений по фильтру.':'В этом магазине ещё нет сохранённых оригиналов.',rows);
@@ -1359,7 +1384,7 @@ function openOriginalLibrary(){
    pic.onclick=detail;pic.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();detail()}};
    const info=E('div','',row);info.className='fbsLibraryInfo';E('strong',m.name||m.filename||m.article,info);E('small','Артикул: '+m.article,info);E('small',m.category||'Без категории',info);E('small','Добавлен: '+time(m.created)+' · '+librarySize(m.size),info);
    const presence=E('small','Проверяем файл…',info),print=E('small','Проверяем PNG…',info);E('small',libraryBackupState(m,manifest),info);
-   B(info,'Открыть',detail);jobs.push({m,pic,presence,print});
+   B(info,'Открыть',detail);B(info,'Распечатать',()=>libraryPrint(c,[{m,qty:quantities.get(m.article)||1}]));jobs.push({m,pic,presence,print});
   }
   more.hidden=found.length<=limit;
   let index=0;
@@ -1382,7 +1407,7 @@ function openOriginalLibrary(){
   if(loading||!live())return;loading=true;reload.disabled=true;
   try{
    const all=await dbRead('meta',c,true);if(!live())return;
-   entries=all.filter(m=>m.client===c&&m.key===key(c,m.article));
+   entries=all.filter(m=>m.client===c&&m.key===key(c,m.article));navigator.storage?.estimate?.().then(v=>{if(live()&&v.quota){const pct=Math.round((v.usage||0)/v.quota*100);storageInfo.textContent='Хранилище сайта: '+librarySize(v.usage||0)+' / '+librarySize(v.quota)+' · '+pct+'%'+(pct>=80?' · Внимание: мало места':'')}}).catch(()=>{});
    const previous=cat.value;cat.replaceChildren();E('option','Все категории',cat).value='*';for(const name of [...new Set(entries.map(m=>m.category||''))].sort((a,b)=>a.localeCompare(b,'ru')))E('option',name||'Без категории',cat).value=name;cat.value=[...cat.options].some(o=>o.value===previous)?previous:'*';
    render(false);
   }catch(e){if(live())stats.textContent='Не удалось прочитать базу: '+e.message}finally{loading=false;reload.disabled=false}
