@@ -786,6 +786,21 @@ async function smallOpen(c,g,cut){
   B(dlg,'Закрыть',()=>dlg.close());E('h3','Готовый лист А4 · '+article+' · '+dpi+' DPI',dlg);
   E('p',g.units+' комплектов · '+g.pieces+' наклеек · '+g.sheets+' копий одного листа',dlg);
   const im=E('img','',dlg);im.src=url;im.style='width:100%;max-height:420px;object-fit:contain;background:white';
+  const printName='FBS_'+article.replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,'_')+'_A4_копий-'+g.sheets+'_'+cut+'_'+dpi+'dpi.png';
+  const printFile=new File([v.blob],printName,{type:'image/png'});
+  const send=B(dlg,'Отправить в Epson · '+g.sheets+' копий',async()=>{
+   try{
+    if(!dlg.open||!fresh(c)||cut!==smallCut(c)||smallDpi()!==dpi||!smallCurrent(c,g))throw Error('Очередь изменилась. Откройте актуальный лист.');
+    if(!navigator.share||!navigator.canShare?.({files:[printFile]}))throw Error('Передача PNG недоступна в этом браузере. Используйте скачивание.');
+    send.disabled=true;
+    // Keep the native share call in the click gesture; the PNG was verified before opening.
+    await navigator.share({files:[printFile]});
+    if(dlg.open)msg.textContent='Файл передан в системное меню. В Epson укажите '+g.sheets+' копий А4. Печать не подтверждена.';
+   }catch(e){if(dlg.open)msg.textContent=e.name==='AbortError'?'Передача отменена.':e.message}
+   finally{send.disabled=false}
+  });
+  send.className='primary';
+  E('small','Выберите Epson в системном меню. Передаётся один готовый лист; количество копий задайте в Epson.',dlg);
   const b=B(dlg,'Скачать PNG · '+g.sheets+' копий',async()=>{
    try{b.disabled=true;if(!fresh(c)||cut!==smallCut(c)||smallDpi()!==dpi||!smallCurrent(c,g))throw Error('Очередь изменилась. Откройте актуальный лист.');const now=await smallGetOriginal(c,g);if(now.hash!==hash||!fresh(c)||cut!==smallCut(c)||smallDpi()!==dpi||!smallCurrent(c,g)||!dlg.open)throw Error('Оригинал или очередь изменились');const a=E('a','');a.href=url;a.download='FBS_'+article.replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,'_')+'_A4_копий-'+g.sheets+'_'+cut+'_'+dpi+'dpi.png';a.click()}catch(e){msg.textContent=e.message}finally{b.disabled=false}
   });
