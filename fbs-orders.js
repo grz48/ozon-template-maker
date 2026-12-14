@@ -1254,6 +1254,149 @@ function showSetup(c,lines){
  }
 }
 
+
+ // On-demand original-library print jobs: generated PNGs are kept only in the open dialog.
+ const libraryHistoryKey=c=>'fbsLibraryPrintHistory:v1:'+c;
+ function libraryHistory(c){const x=loadJSON(libraryHistoryKey(c),[]);return Array.isArray(x)?x:[]}
+ function librarySaveHistory(c,job){
+  const next=[job,...libraryHistory(c).filter(x=>x.id!==job.id)].slice(0,100);
+  localStorage.setItem(libraryHistoryKey(c),JSON.stringify(next));scheduleAutoBackup();
+ }
+ function libraryOrderMatches(q,posts){const s=String(q||'').trim().toLowerCase();return s?posts.filter(p=>[p.order_number,p.posting_number].some(n=>String(n||'').toLowerCase()===s)):[]}
+ function libraryJobLines(c,posts,entries){
+  const meta=new Map(entries.map(m=>[m.article,m])),st=states(c),rules=readRules(c);
+  return pendingLines(posts,meta,st).filter(l=>l.left>0).map(l=>enrich(l,rules,st));
+ }
+ function libraryPrintHistoryDialog(c){
+  const d=E('dialog','',document.body);d.className='fbsLibraryDialog';E('h3','История печати из базы',d);B(d,'Закрыть ×',()=>d.close());
+  E('small','Последние 100 заданий. Передача файлов не подтверждает физическую печать.',d);
+  const items=libraryHistory(c);if(!items.length)E('p','История пока пуста.',d);
+  for(const j of items){const row=E('div','',d);row.className='fbsLine';E('strong',j.title,row);E('small',time(j.at)+' · '+j.sheets+' листов · '+j.dpi+' DPI',row);E('small','Передано: '+(j.shared||0)+' · Запрошено/сохранено: '+(j.downloaded||0)+' · '+(j.printed?'Печать подтверждена вручную':'Печать не подтверждена'),row)}
+  d.addEventListener('close',()=>d.remove(),{once:true});d.showModal();
+ }
+ let libraryPrintDialog=null;
+ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{}){
+  if(libraryPrintDialog||c!==ptClient()||window.backupRestoring)return;
+  if(!items.length||items.some(x=>!x.m||!validRule(x.r)||!Number.isSafeInteger(x.q)||x.q<1)){alert('Нет оригинала или не настроено правило печати. Проверьте раздел «Заказы».');return}
+  if(orderLines.length&&!fresh(c)){alert('Сначала обновите заказы из Ozon в базе оригиналов.');return}
+  const snapshot=orderLines.length?groupSnapshot(orderLines):'';
+  const d=E('dialog','',document.body);d.className='fbsLibraryDialog';libraryPrintDialog=d;
+  const h=E('div','',d);h.className='fbsBulkHead';E('h3','Печать из базы оригиналов',h);B(h,'Закрыть ×',()=>{if(!working||confirm('Остановить подготовку или закрыть задание?'))d.close()});
+  const title=orderLines.length?'FBS '+[...new Set(orderLines.map(l=>l.post.posting_number))].join(', '):items[0].m.name||items[0].m.article;
+  E('p',title,d);
+  const qty=E('input','',d);qty.type='number';qty.min='1';qty.max='10000';qty.step='1';qty.value=String(items[0].q);qty.setAttribute('aria-label','Количество комплектов');qty.hidden=!!orderLines.length||items.length!==1;
+  if(!qty.hidden)E('small','Количество комплектов / товаров',d);
+  const dpi=smallDpi();E('small','Разрешение FBS: '+dpi+' DPI. Настраивается в разделе «Заказы».',d);
+  const cut=E('select','',d);cut.setAttribute('aria-label','Линии реза 10×7');
+  for(const [v,t] of [['','Выберите линии реза 10×7'],['white','Белые линии реза'],['black','Чёрные линии реза']])E('option',t,cut).value=v;
+  cut.value=smallCut(c);cut.hidden=!items.some(x=>smallRule(x.r));
+  const plan=E('p','',d),status=E('p','',d);status.setAttribute('role','status');
+  const controls=E('div','',d);controls.className='fbsActions';
+  let working=false,closed=false,complete=false,job=null,rows=[],bytes=0,shared=new Set(),downloaded=new Set();
+  const live=()=>!closed&&d.open&&c===ptClient()&&c===viewClient&&!window.backupRestoring;
+  const guard=()=>{if(!live())throw Error('Задание остановлено или магазин изменился')};
+  function requested(){return items.map(x=>({...x,q:qty.hidden?x.q:Number(qty.value)}))}
+  function getPlan(){const a=requested(),p=a.map(x=>planLine(x.q,x.r));if(a.some(x=>!Number.isSafeInteger(x.q)||x.q<1||x.q>10000)||p.some(x=>!x))return null;return {a,p,total:sum(p,x=>x.sheets)}}
+  const generate=B(controls,'Сформировать листы',prepare);generate.className='primary';
+  const allShare=B(controls,'Передать все листы',()=>share(rows));
+  const allDownload=B(controls,'Скачать все PNG',downloadAll);
+  const mark=B(controls,'Подтвердить: распечатано',markDone);
+  allShare.hidden=allDownload.hidden=mark.hidden=true;
+  const output=E('div','',d);
+  function showPlan(){const v=getPlan();plan.replaceChildren();if(!v){plan.textContent='Укажите целое количество комплектов.';generate.disabled=true;return}
+   for(let n=0;n<v.a.length;n++){const x=v.a[n],p=v.p[n];E('small',x.m.article+' · '+x.q+' компл./шт. · '+p.pieces+' изделий · '+p.sheets+' листов '+x.r.sheet+' · '+x.r.paper,plan)}
+   E('strong','Всего: '+v.total+' листов',plan);if(v.total>50)E('small','За одно задание на телефоне допускается до 50 листов. Разделите печать.',plan);
+   generate.disabled=working||complete||v.total>50||(!cut.hidden&&!cut.value);
+  }
+  qty.oninput=cut.onchange=showPlan;
+  function persist(){if(!job)return;job.shared=shared.size;job.downloaded=downloaded.size;try{librarySaveHistory(c,job)}catch(e){status.textContent+=' · История не сохранена: '+e.message}}
+  function refreshButtons(){
+   const unavailable=working||!complete||!live();
+   allShare.hidden=allDownload.hidden=!complete||rows.length<2;allShare.disabled=unavailable||rows.length>10||bytes>50*1024*1024||!navigator.share||!navigator.canShare;allDownload.disabled=unavailable;
+   mark.hidden=!complete;mark.disabled=unavailable||!!job?.printed;
+   for(const r of rows){r.shareBtn.disabled=unavailable;r.downloadBtn.disabled=unavailable}
+  }
+  function clear(){for(const r of rows)URL.revokeObjectURL(r.url);rows=[];bytes=0;output.replaceChildren()}
+  d.addEventListener('close',()=>{closed=true;clear();libraryPrintDialog=null;d.remove()},{once:true});
+  async function prepare(){
+   if(working||complete)return;
+   const v=getPlan();if(!v||v.total>50||(!cut.hidden&&!cut.value))return;
+   if(orderLines.length&&(!fresh(c)||groupSnapshot(currentLines(c).filter(l=>orderLines.some(o=>o.key===l.key)))!==snapshot)){status.textContent='Заказ изменился или устарел. Обновите заказы и откройте задание заново.';return}
+   const recent=libraryHistory(c).find(j=>j.printed&&Date.now()-j.at<86400000&&j.title===title);
+   if(recent&&!confirm('Похожее задание уже отмечалось напечатанным за последние сутки. Подготовить повторно?'))return;
+   working=true;qty.disabled=cut.disabled=true;generate.disabled=true;clear();shared.clear();downloaded.clear();job=null;
+   try{
+    guard();if(typeof window.stickerRenderFbs!=='function')throw Error('Механизм раскладки не загрузился');
+    let index=0;
+    for(let n=0;n<v.a.length;n++){
+     const x=v.a[n],p=v.p[n];guard();status.textContent='Проверяем оригинал '+x.m.article+'…';
+     const original=await smallReadOriginal(c,x.m.article);guard();
+     if(original.meta.sha256!==x.m.sha256||original.meta.category!==x.m.category)throw Error('Оригинал или категория изменились: '+x.m.article);
+     const add=async(blob,page)=>{
+      guard();if(!blob?.size||blob.type!=='image/png')throw Error('Не получен PNG');
+      if(rows.length>=50||bytes+blob.size>200*1024*1024)throw Error('Временная партия больше 200 МБ. Уменьшите количество или DPI.');
+      bytes+=blob.size;const id=++index,name=String(x.m.article).replace(/[^a-zA-Z0-9_-]/g,'_')+'_'+id+'.png',url=URL.createObjectURL(blob);
+      const box=E('div','',output);box.className='fbsLine';E('p',x.m.article+' · Лист '+page+' · '+x.r.sheet+' · '+dpi+' DPI · '+librarySize(blob.size),box);
+      const im=E('img','',box);im.src=url;im.loading='lazy';im.alt='Лист '+id;im.style='width:100%;max-height:420px;object-fit:contain;background:white';
+      const actions=E('div','',box);actions.className='fbsActions';
+      const row={id,name,blob,url};rows.push(row);
+      row.shareBtn=B(actions,'Передать лист',()=>share([row]));row.shareBtn.className='primary';
+      row.downloadBtn=B(actions,'Скачать PNG',()=>{if(complete&&live()&&!working){libraryDownload(row.blob,row.name);downloaded.add(row.id);status.textContent='Запрошено скачивание '+row.name;persist()}});
+      row.shareBtn.disabled=row.downloadBtn.disabled=true;status.textContent='Подготовлено '+index+' из '+v.total+' листов';
+     };
+     const progress=msg=>{guard();status.textContent='Лист '+(index+1)+' / '+v.total+' · '+msg};
+     if(smallRule(x.r)){
+      // Full 16-piece packs always use two identical 8-piece sheets; render once.
+      const blob=await smallRender(original.source,x.r,cut.value,progress,dpi);
+      for(let page=1;page<=p.sheets;page++)await add(blob,page);
+     }else await window.stickerRenderFbs(original.source,x.r,p.pieces,add,{dpi,progress});
+    }
+    guard();if(rows.length!==v.total)throw Error('Количество сформированных листов не совпало с расчётом');
+    job={id:Date.now()+'-'+Math.random().toString(36).slice(2),at:Date.now(),title,articles:v.a.map(x=>({article:x.m.article,quantity:x.q})),sheets:rows.length,dpi,printed:false,shared:0,downloaded:0};complete=true;
+    status.textContent='Готово: '+rows.length+' листов · '+librarySize(bytes)+'. Выберите Epson через «Передать лист». PNG не записаны в базу.'+(rows.length>10||bytes>50*1024*1024?' Для всей партии используйте скачивание или передачу по одному.':'');persist();
+   }catch(e){if(live()){clear();status.textContent='Не удалось подготовить задание: '+e.message;qty.disabled=cut.disabled=false}}
+   finally{working=false;if(live()){showPlan();refreshButtons()}}
+  }
+  async function share(batch){
+   if(!live()||!complete||working||!batch.length)return;
+   try{
+    const files=batch.map(r=>new File([r.blob],r.name,{type:'image/png'}));
+    if(batch.length>10||batch.reduce((s,r)=>s+r.blob.size,0)>50*1024*1024||!navigator.share||!navigator.canShare||!navigator.canShare({files})){status.textContent='Передача не поддерживается для этой партии. Скачайте PNG или передайте по одному.';return}
+    working=true;refreshButtons();await navigator.share({files});
+    if(!live())return;for(const r of batch)shared.add(r.id);status.textContent='Передача файлов в системное меню завершена. Проверьте количество страниц в Epson. Печать не подтверждена.';persist();
+   }catch(e){if(live())status.textContent=e.name==='AbortError'?'Передача отменена.':'Не удалось передать: '+e.message+'. Скачайте PNG.'}
+   finally{working=false;if(live())refreshButtons()}
+  }
+  async function downloadAll(){
+   if(!live()||!complete||working)return;working=true;refreshButtons();let n=0;
+   try{
+    if(typeof window.showDirectoryPicker==='function'){
+     const root=await window.showDirectoryPicker({mode:'readwrite'});guard();const dir=await root.getDirectoryHandle('OzonPrint_'+Date.now(),{create:true});
+     for(const r of rows){guard();const handle=await dir.getFileHandle(r.name,{create:true}),writer=await handle.createWritable();try{await writer.write(r.blob);await writer.close()}catch(e){try{await writer.abort()}catch{}throw e}if((await handle.getFile()).size!==r.blob.size)throw Error('Размер файла не совпадает');downloaded.add(r.id);n++}
+     status.textContent='Сохранено '+n+' PNG. Откройте папку '+dir.name+' в Epson.';
+    }else{for(const r of rows){libraryDownload(r.blob,r.name);downloaded.add(r.id);n++}status.textContent='Запрошено '+n+' скачиваний. Разрешите множественные загрузки и проверьте файлы.'}
+   }catch(e){if(live())status.textContent='Сохранение прервано · '+n+' файлов: '+e.message}
+   finally{working=false;if(live()){persist();refreshButtons()}}
+  }
+  async function markDone(){
+   if(!live()||!complete||working||job.printed||!confirm('Подтвердить, что ВСЕ '+rows.length+' листов физически распечатаны?'))return;
+   working=true;refreshButtons();
+   try{
+    if(orderLines.length){
+     if(!fresh(c)){await sync(true);guard()}
+     if(!fresh(c))throw Error('Не удалось получить актуальные заказы');
+     const latest=currentLines(c).filter(l=>orderLines.some(o=>o.key===l.key));
+     if(groupSnapshot(latest)!==snapshot)throw Error('Заказ или правила изменились. Отметьте печать в разделе «Заказы» вручную.');
+     const st=states(c);for(const l of latest)st[l.key]={printed:l.done+l.left,rule:l.r,at:Date.now()};
+     localStorage.setItem(stateKey(c),JSON.stringify(st));scheduleAutoBackup();show();onChange();
+    }
+    job.printed=true;job.printedAt=Date.now();status.textContent='Печать подтверждена вручную.';persist();
+   }catch(e){if(live())status.textContent='Не удалось подтвердить: '+e.message}
+   finally{working=false;if(live())refreshButtons()}
+  }
+  d.showModal();showPlan();refreshButtons();
+ }
+
 let originalLibraryDialog=null,libraryWriting=false;
 const libraryArchiveKey=(c,a,sha)=>JSON.stringify(['original-history',c,a,sha]);
 function librarySize(n){return n>=1048576?(n/1048576).toFixed(1)+' МБ':Math.ceil((n||0)/1024)+' КБ'}
@@ -1281,7 +1424,7 @@ function libraryDownload(blob,filename){const url=URL.createObjectURL(blob),a=E(
 async function libraryReady(m){
  const c=m.client,cut=smallCut(c),dpi=smallDpi(),r=readRules(c)[categoryKey(m.category||'')];
  if(!validRule(r))return 'Нет правила печати';
- if(!smallRule(r))return 'Правило сохранено · ручная раскладка';
+ if(!smallRule(r))return 'Правило сохранено · PNG по запросу';
  if(!cut)return 'Выберите линии реза';
  const v=await smallCacheRead(smallCacheKey(c,m.article,cut,dpi));
  return smallValidCache(v,m.sha256,smallScriptUrl())?'PNG сохранён · '+dpi+' DPI':'PNG ещё не подготовлен';
@@ -1326,29 +1469,6 @@ async function libraryReplace(c,m,file,old,guard){
   try{scheduleAutoBackup()}catch{}return next;
  }finally{libraryWriting=false;bindingOriginals.delete(k)}
 }
-function libraryPrint(c,items){
- const dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog fbsLibraryDetail';
- const live=()=>dlg.open&&c===ptClient()&&c===viewClient&&!window.backupRestoring;
- const urls=[],files=[];let running=false,complete=false;
- const head=E('div','',dlg);head.className='fbsBulkHead';E('h3','Подготовка печати',head);B(head,'Закрыть ×',()=>dlg.close());
- const controls=E('div','',dlg),status=E('p','',dlg),results=E('div','',dlg);
- const inputs=items.map(item=>{const box=E('div','',controls);E('p',item.m.name||item.m.article,box);const r=item.r||readRules(c)[categoryKey(item.m.category||'')];const q=E('input','',box);q.type='number';q.min='1';q.step='1';q.value=String(item.qty||1);q.setAttribute('aria-label','Количество комплектов');const label=E('p','',box);return {item,r,q,label}});
- function calc(){let total=0;for(const x of inputs){const p=planLine(Number(x.q.value),x.r);x.label.textContent=p&&p.sheets?p.pieces+' шт. · '+p.sheets+' листов · '+x.r.sheet:'Нет правила или неверное количество';total+=p?.sheets||0}return total}
- for(const x of inputs)x.q.oninput=calc;calc();
- async function share(list){try{if(!live())return;if(!navigator.share||!navigator.canShare?.({files:list}))throw Error('Передача недоступна. Скачайте PNG.');await navigator.share({files:list});if(live())status.textContent='Передача завершена. Физическая печать не подтверждена.'}catch(e){if(live()&&e.name!=='AbortError')status.textContent=e.message}}
- const all=B(dlg,'Передать все листы',()=>share(files.slice()));all.disabled=true;
- const dl=B(dlg,'Скачать все PNG',()=>{for(const f of files)libraryDownload(f,f.name)});dl.disabled=true;
- const start=B(controls,'Сформировать листы',async()=>{
-  if(running||!live())return;const total=calc();if(!total||total>30||inputs.some(x=>!planLine(Number(x.q.value),x.r)?.sheets)){status.textContent='Проверьте правила и количество. За один раз до 30 листов.';return}
-  running=true;complete=false;start.disabled=true;all.disabled=dl.disabled=true;for(const x of inputs)x.q.disabled=true;
-  for(const u of urls)URL.revokeObjectURL(u);urls.length=files.length=0;results.replaceChildren();
-  try{const dpi=smallDpi();for(const x of inputs){if(!live())return;const m=await dbRead('meta',x.item.m.key);const source=await dbRead('images',x.item.m.key);if(!m||!source?.size||m.sha256!==x.item.m.sha256)throw Error('Оригинал изменился или отсутствует: '+x.item.m.article);
-   const cut=smallRule(x.r)?smallCut(c):'';await window.stickerRenderFbs(source,x.r,Number(x.q.value)*x.r.pack,async(b,i)=>{if(!live())throw Error('Подготовка остановлена');const f=new File([b],m.article+'_'+(files.length+1)+'.png',{type:'image/png'});files.push(f);const u=URL.createObjectURL(f);urls.push(u);const box=E('div','',results);E('p',m.article+' · лист '+i+' · '+dpi+' DPI',box);const im=E('img','',box);im.src=u;im.style='width:100%;max-height:420px;object-fit:contain;background:white';B(box,'Передать лист',()=>share([f]));B(box,'Скачать PNG',()=>libraryDownload(f,f.name));status.textContent='Подготовлено '+files.length+' из '+total;},{dpi,...(cut?{cut}:{})});}
-   if(live()){complete=true;status.textContent='Готово: '+files.length+' листов. Выберите передачу в Epson.'}
-  }catch(e){if(live())status.textContent='Ошибка: '+e.message+'; готовые листы доступны отдельно.'}finally{running=false;if(live()){start.disabled=false;for(const x of inputs)x.q.disabled=false;all.disabled=!complete;dl.disabled=!complete}}
- });
- dlg.addEventListener('close',()=>{for(const u of urls)URL.revokeObjectURL(u);urls.length=files.length=0;dlg.remove()},{once:true});dlg.showModal();
-}
 function openOriginalLibrary(){
  changeClient();const c=viewClient;
  if(!c||c!==ptClient()){setStatus('Сначала подключите магазин Ozon');return}
@@ -1361,7 +1481,12 @@ function openOriginalLibrary(){
  const cat=E('select','',filters);cat.setAttribute('aria-label','Категория');E('option','Все категории',cat).value='*';
  const order=E('select','',filters);order.setAttribute('aria-label','Сортировка');for(const [v,t] of [['recent','Сначала новые'],['name','По названию'],['size','По размеру']])E('option',t,order).value=v;
  const tools=E('div','',top);tools.className='fbsLibraryFilters';const reload=B(tools,'Обновить список',load);const check=B(tools,'Проверить копию',checkBackup);
- const backupInfo=E('small','Резервная копия: не проверена',top),count=E('small','',top);const storageInfo=E('small','',top);
+ const backupInfo=E('small','Резервная копия: не проверена',top),count=E('small','',top);
+ const storageInfo=E('small','Проверяем лимит хранилища…',top);
+ const extra=E('div','',top);extra.className='fbsLibraryFilters';
+ B(extra,'История печати',()=>libraryPrintHistoryDialog(c));
+ const refreshOrders=B(extra,'Обновить заказы',async()=>{refreshOrders.disabled=true;try{await sync(true);if(live())await load()}finally{refreshOrders.disabled=false}});
+ async function updateStorage(){try{const e=await navigator.storage?.estimate?.();if(!live())return;if(!e||!e.quota){storageInfo.textContent='Лимит браузера недоступен';return}const usage=e.usage||0,percent=Math.round(100*usage/e.quota);storageInfo.textContent='Хранилище сайта: '+librarySize(usage)+' / '+librarySize(e.quota)+' · '+percent+'%'+(percent>=80?' · Внимание: мало места, проверьте резервную копию.':'')+' (оценка браузера)'}catch{if(live())storageInfo.textContent='Не удалось оценить хранилище'}}
  const rows=E('div','',dlg);rows.className='fbsLibraryRows';const more=B(dlg,'Показать ещё',()=>{limit+=24;render(false)});more.hidden=true;
  let entries=[],manifest=null,limit=24,seq=0,urls=[],loading=false,closed=false,backupBusyLocal=false,manifestFolder=null;
  const live=()=>!closed&&dlg.open&&c===ptClient()&&c===viewClient&&!window.backupRestoring;
@@ -1371,9 +1496,17 @@ function openOriginalLibrary(){
   if(reset){limit=24;dlg.scrollTop=0}const pass=++seq;clearUrls();rows.replaceChildren();clear.hidden=!search.value;
   if(!live()){count.textContent='Магазин изменился. Закройте окно.';more.hidden=true;return}
   if(manifestFolder&&manifestFolder!==backupFolder){manifest=null;manifestFolder=null;backupInfo.textContent='Папка изменилась. Проверьте копию повторно.'}
-  const query=search.value.trim();const matching=query?records.filter(p=>p.order_number===query||p.posting_number===query):[];const quantities=new Map();for(const p of matching)for(const v of p.products)quantities.set(v.offer_id,(quantities.get(v.offer_id)||0)+v.quantity);
-  const found=matching.length?libraryFilter(entries.filter(m=>quantities.has(m.article)),'',cat.value,order.value):libraryFilter(entries,search.value,cat.value,order.value);
-  if(matching.length){const allItems=entries.filter(m=>quantities.has(m.article)).map(m=>({m,qty:quantities.get(m.article)}));const missing=[...quantities.keys()].filter(a=>!entries.some(m=>m.article===a));if(missing.length)E('p','Нет оригиналов: '+missing.join(', '),rows);const b=B(rows,'Распечатать весь заказ',()=>libraryPrint(c,allItems));b.disabled=!!missing.length||!allItems.length;}
+  const posts=libraryOrderMatches(search.value,records),lines=posts.length?libraryJobLines(c,posts,entries):[];
+  const found=posts.length?libraryFilter(entries.filter(m=>posts.some(p=>p.products.some(x=>x.offer_id===m.article))),'','*',order.value):libraryFilter(entries,search.value,cat.value,order.value);
+  if(posts.length){
+   const orderBox=E('div','',rows);orderBox.className='fbsLine';
+   E('strong','FBS: '+posts.map(p=>p.posting_number).join(', '),orderBox);
+   E('small',lastRun?'Последняя сверка: '+time(lastRun):'Данные из сохранённого списка. Обновите заказы.',orderBox);
+   for(const l of lines)E('small',l.p.name+' · осталось '+l.left+' компл./шт.'+(l.ready?' · '+l.plan.sheets+' листов':' · '+l.problem),orderBox);
+   if(!lines.length)E('small','Нет оставшихся к печати позиций. Для повторной печати ищите по артикулу.',orderBox);
+   const whole=B(orderBox,'Распечатать весь заказ',()=>openLibraryPrint(c,lines.map(l=>({m:l.m,r:l.r,q:l.left})),lines,()=>render(false)));
+   whole.className='primary';whole.disabled=!lines.length||lines.some(l=>!l.ready);
+  }
   count.textContent='Найдено: '+found.length+' из '+entries.length+' · показано '+Math.min(limit,found.length);
   stats.textContent=entries.length+' оригиналов · '+librarySize(entries.reduce((n,m)=>n+(Number(m.size)||0),0))+' исходных файлов';
   if(!found.length)E('p',entries.length?'Нет совпадений по фильтру.':'В этом магазине ещё нет сохранённых оригиналов.',rows);
@@ -1384,7 +1517,12 @@ function openOriginalLibrary(){
    pic.onclick=detail;pic.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();detail()}};
    const info=E('div','',row);info.className='fbsLibraryInfo';E('strong',m.name||m.filename||m.article,info);E('small','Артикул: '+m.article,info);E('small',m.category||'Без категории',info);E('small','Добавлен: '+time(m.created)+' · '+librarySize(m.size),info);
    const presence=E('small','Проверяем файл…',info),print=E('small','Проверяем PNG…',info);E('small',libraryBackupState(m,manifest),info);
-   B(info,'Открыть',detail);B(info,'Распечатать',()=>libraryPrint(c,[{m,qty:quantities.get(m.article)||1}]));jobs.push({m,pic,presence,print});
+   B(info,'Открыть',detail);
+   const related=lines.filter(l=>l.p.offer_id===m.article),r=readRules(c)[categoryKey(m.category||'')];
+   const printButton=B(info,'Распечатать',()=>{if(posts.length){openLibraryPrint(c,related.map(l=>({m:l.m,r:l.r,q:l.left})),related,()=>render(false))}else openLibraryPrint(c,[{m,r:readRules(c)[categoryKey(m.category||'')],q:1}])});
+   printButton.className='primary';printButton.disabled=posts.length?(!related.length||related.some(l=>!l.ready)):!validRule(r);
+   if(!posts.length&&!validRule(r))E('small','Настройте правило категории в разделе «Заказы».',info);
+   jobs.push({m,pic,presence,print});
   }
   more.hidden=found.length<=limit;
   let index=0;
@@ -1407,7 +1545,7 @@ function openOriginalLibrary(){
   if(loading||!live())return;loading=true;reload.disabled=true;
   try{
    const all=await dbRead('meta',c,true);if(!live())return;
-   entries=all.filter(m=>m.client===c&&m.key===key(c,m.article));navigator.storage?.estimate?.().then(v=>{if(live()&&v.quota){const pct=Math.round((v.usage||0)/v.quota*100);storageInfo.textContent='Хранилище сайта: '+librarySize(v.usage||0)+' / '+librarySize(v.quota)+' · '+pct+'%'+(pct>=80?' · Внимание: мало места':'')}}).catch(()=>{});
+   entries=all.filter(m=>m.client===c&&m.key===key(c,m.article));updateStorage();
    const previous=cat.value;cat.replaceChildren();E('option','Все категории',cat).value='*';for(const name of [...new Set(entries.map(m=>m.category||''))].sort((a,b)=>a.localeCompare(b,'ru')))E('option',name||'Без категории',cat).value=name;cat.value=[...cat.options].some(o=>o.value===previous)?previous:'*';
    render(false);
   }catch(e){if(live())stats.textContent='Не удалось прочитать базу: '+e.message}finally{loading=false;reload.disabled=false}
