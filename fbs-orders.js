@@ -330,7 +330,7 @@ async function assignCategory(c,l){
   scheduleAutoBackup();await refreshRegistry(c);show();
  }catch(e){setStatus(e.message)}finally{bindingOriginals.delete(k)}
 }
-function attachOriginal(c,l,row){
+function attachOriginal(c,l,row,onSaved=()=>{},onError=()=>{}){
  const input=E('input','',row);input.type='file';input.accept='image/*';
  input.onchange=async()=>{
   const file=input.files[0],article=l.p.offer_id,k=key(c,article);
@@ -355,8 +355,8 @@ function attachOriginal(c,l,row){
    const meta={...(prior||{}),key:k,client:c,article,name:l.p.name,category:cat,filename:old&&prior?.filename?prior.filename:file.name,created:prior?.created??Date.now(),size:file.size,mime:file.type,sha256:sha,lastModified:file.lastModified,storage:'local'};
    const db=await openDb();guard();
    await new Promise((ok,no)=>{const tx=db.transaction(['meta','images'],'readwrite'),ms=tx.objectStore('meta'),bs=tx.objectStore('images'),r=ms.get(k);r.onsuccess=()=>{if(c!==ptClient()||window.backupRestoring||JSON.stringify(r.result??null)!==JSON.stringify(prior??null)){tx.abort();return}const b=bs.get(k);b.onsuccess=()=>{if(c!==ptClient()||window.backupRestoring||!!b.result!==!!old){tx.abort();return}ms.put(meta);if(!old)bs.put(file,k)}};tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Данные изменились. Повторите привязку.'))});
-   guard();scheduleAutoBackup();await refreshRegistry(c);setStatus('Оригинал сохранён · '+article+' · '+cat);show();
-  }catch(e){setStatus('Не удалось привязать оригинал: '+e.message)}
+   guard();scheduleAutoBackup();await refreshRegistry(c);setStatus('Оригинал сохранён · '+article+' · '+cat);show();await onSaved();
+  }catch(e){setStatus('Не удалось привязать оригинал: '+e.message);onError(e)}
   finally{bindingOriginals.delete(k);input.disabled=false;input.value=''}
  };
 }
@@ -1525,11 +1525,23 @@ function openOriginalLibrary(){
    if(!lines.length){whole.hidden=true}
    const repeat=B(orderBox,lines.length?'Повторно распечатать весь заказ':'Распечатать весь заказ',()=>{if(confirm('Подготовить полное количество заказа? Статусы заказа не изменятся.'))openLibraryPrint(c,fullLines.map(({m,r,q})=>({m,r,q})))});
    repeat.className='primary';repeat.disabled=!fullLines.length||fullLines.some(l=>!l.ready);
-   for(const l of fullLines.filter(l=>!l.ready))E('small',l.p.offer_id+' · '+(!l.m?'Нет оригинала':'Нет правила печати или неверное количество'),orderBox);
+   const missing=new Set();
+   for(const l of fullLines.filter(l=>!l.ready)){
+    if(missing.has(l.p.offer_id))continue;missing.add(l.p.offer_id);
+    const box=E('div','',orderBox);box.className='fbsLibraryInfo';
+    E('strong',l.p.name||l.p.offer_id,box);
+    E('small',l.p.offer_id+' · '+(!l.m?'Нет оригинала':'Нет правила печати или неверное количество'),box);
+    if(!l.m){
+     const note=E('small','Выберите исходное изображение с телефона.',box);
+     attachOriginal(c,l,box,async()=>{if(live()){await load();}},e=>{note.textContent='Ошибка: '+e.message});
+     const input=box.querySelector('input[type=file]');input.hidden=true;
+     const add=B(box,'Добавить оригинал',()=>{if(live()&&!input.disabled)input.click()});add.className='primary';
+    }
+   }
   }
   count.textContent='Найдено: '+found.length+' из '+entries.length+' · показано '+Math.min(limit,found.length);
   stats.textContent=entries.length+' оригиналов · '+librarySize(entries.reduce((n,m)=>n+(Number(m.size)||0),0))+' исходных файлов';
-  if(!found.length)E('p',entries.length?'Нет совпадений по фильтру.':'В этом магазине ещё нет сохранённых оригиналов.',rows);
+  if(!found.length&&!posts.length)E('p',entries.length?'Нет совпадений по фильтру.':'В этом магазине ещё нет сохранённых оригиналов.',rows);
   const jobs=[];
   for(const m of found.slice(0,limit)){
    const row=E('div','',rows);row.className='fbsLibraryRow';const pic=E('img','',row);pic.className='fbsLibraryThumb';pic.alt='Оригинал…';pic.loading='lazy';pic.tabIndex=0;pic.setAttribute('role','button');pic.setAttribute('aria-label','Открыть оригинал '+m.article);
