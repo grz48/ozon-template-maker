@@ -1512,15 +1512,20 @@ function openOriginalLibrary(){
   if(!live()){count.textContent='Магазин изменился. Закройте окно.';more.hidden=true;return}
   if(manifestFolder&&manifestFolder!==backupFolder){manifest=null;manifestFolder=null;backupInfo.textContent='Папка изменилась. Проверьте копию повторно.'}
   const posts=libraryOrderMatches(search.value,records),lines=posts.length?libraryJobLines(c,posts,entries):[];
+  const fullLines=posts.flatMap(post=>post.products.map(p=>{const m=entries.find(x=>x.article===p.offer_id),r=readRules(c)[categoryKey(m?.category||'')];return {m,r,q:p.quantity,p,ready:!!m&&validRule(r)&&Number.isSafeInteger(p.quantity)&&p.quantity>0}}));
   const found=posts.length?libraryFilter(entries.filter(m=>posts.some(p=>p.products.some(x=>x.offer_id===m.article))),'','*',order.value):libraryFilter(entries,search.value,cat.value,order.value);
   if(posts.length){
    const orderBox=E('div','',rows);orderBox.className='fbsLine';
    E('strong','FBS: '+posts.map(p=>p.posting_number).join(', '),orderBox);
    E('small',lastRun?'Последняя сверка: '+time(lastRun):'Данные из сохранённого списка. Обновите заказы.',orderBox);
    for(const l of lines)E('small',l.p.name+' · осталось '+l.left+' компл./шт.'+(l.ready?' · '+l.plan.sheets+' листов':' · '+l.problem),orderBox);
-   if(!lines.length)E('small','Нет оставшихся к печати позиций. Для повторной печати ищите по артикулу.',orderBox);
+   if(!lines.length)E('small','Нет позиций в активной очереди. Доступна повторная печать по полному количеству заказа без изменения его статуса.',orderBox);
    const whole=B(orderBox,'Распечатать весь заказ',()=>openLibraryPrint(c,lines.map(l=>({m:l.m,r:l.r,q:l.left})),lines,()=>render(false)));
    whole.className='primary';whole.disabled=!lines.length||lines.some(l=>!l.ready);
+   if(!lines.length){whole.hidden=true}
+   const repeat=B(orderBox,lines.length?'Повторно распечатать весь заказ':'Распечатать весь заказ',()=>{if(confirm('Подготовить полное количество заказа? Статусы заказа не изменятся.'))openLibraryPrint(c,fullLines.map(({m,r,q})=>({m,r,q})))});
+   repeat.className='primary';repeat.disabled=!fullLines.length||fullLines.some(l=>!l.ready);
+   for(const l of fullLines.filter(l=>!l.ready))E('small',l.p.offer_id+' · '+(!l.m?'Нет оригинала':'Нет правила печати или неверное количество'),orderBox);
   }
   count.textContent='Найдено: '+found.length+' из '+entries.length+' · показано '+Math.min(limit,found.length);
   stats.textContent=entries.length+' оригиналов · '+librarySize(entries.reduce((n,m)=>n+(Number(m.size)||0),0))+' исходных файлов';
@@ -1536,6 +1541,10 @@ function openOriginalLibrary(){
    const related=lines.filter(l=>l.p.offer_id===m.article),r=readRules(c)[categoryKey(m.category||'')];
    const printButton=B(info,'Распечатать',()=>{if(posts.length){openLibraryPrint(c,related.map(l=>({m:l.m,r:l.r,q:l.left})),related,()=>render(false))}else openLibraryPrint(c,[{m,r:readRules(c)[categoryKey(m.category||'')],q:1}])});
    printButton.className='primary';printButton.disabled=posts.length?(!related.length||related.some(l=>!l.ready)):!validRule(r);
+   if(posts.length){const full=fullLines.filter(l=>l.p.offer_id===m.article);if(!related.length)printButton.hidden=true;
+    const again=B(info,related.length?'Повторная печать':'Распечатать',()=>{if(confirm('Подготовить полное количество товара из заказа? Статус заказа не изменится.'))openLibraryPrint(c,[{m,r,q:full.reduce((n,l)=>n+l.q,0)}])});again.className='primary';again.disabled=!full.length||full.some(l=>!l.ready);
+    if(again.disabled)E('small','Проверьте правило печати категории и количество товара.',info);
+   }
    if(!posts.length&&!validRule(r))E('small','Настройте правило категории в разделе «Заказы».',info);
    jobs.push({m,pic,presence,print});
   }
