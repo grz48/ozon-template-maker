@@ -1333,19 +1333,28 @@ function showSetup(c,lines){
    working=true;refreshButtons();
    try{
     if(orderLines.length&&(!fresh(c)||groupSnapshot(currentLines(c).filter(l=>orderLines.some(o=>o.key===l.key)))!==snapshot))throw Error('Заказ изменился. Обновите заказы.');
-    for(const r of pending){
+    const batches=new Map();
+    for(const row of pending){
+     guard();
+     const hash=await originalHash(row.blob);
+     const key=JSON.stringify([row.sheet,row.article,hash]);
+     if(!batches.has(key))batches.set(key,[]);
+     batches.get(key).push(row);
+    }
+    for(const batch of batches.values()){
+     const r=batch[0];
      guard();
      const bitmap=await createImageBitmap(r.blob);const canvas=document.createElement('canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;
      const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0);bitmap.close();
      let jpeg=null;const limit=4000000;
      try{for(const quality of [0.98,0.95,0.92,0.88,0.84,0.8,0.75,0.7]){jpeg=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));if(jpeg&&jpeg.size<=limit)break}
      if(!jpeg||jpeg.size>limit)throw Error('JPEG превышает безопасный предел 4 МБ без уменьшения разрешения');}finally{canvas.width=canvas.height=1;}
-     const form=new FormData();form.append('file',jpeg,'sheet.jpg');form.append('productKind',route);form.append('copies','1');form.append('postingNumber',title.slice(0,150));form.append('offerId',(r.article+' / '+r.id).slice(0,150));form.append('dryRun',String(!real));
-     status.textContent=(real?'Отправка':'Тест')+' листа '+r.id+' / '+rows.length+' · PNG '+librarySize(r.blob.size)+' → JPEG '+librarySize(jpeg.size);
-     guard();if(real)cloudUncertain.add(r.id);
+     const form=new FormData();form.append('file',jpeg,'sheet.jpg');form.append('productKind',route);form.append('copies',String(batch.length));form.append('postingNumber',title.slice(0,150));form.append('offerId',(r.article+' / '+r.id).slice(0,150));form.append('dryRun',String(!real));
+     status.textContent=(real?'Отправка':'Тест')+' листа '+r.id+' / '+rows.length+' · Копий: '+batch.length+' · PNG '+librarySize(r.blob.size)+' → JPEG '+librarySize(jpeg.size);
+     guard();if(real)for(const row of batch)cloudUncertain.add(row.id);
      const response=await fetch('https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/print',{method:'POST',headers:{Authorization:'Basic '+btoa('admin:'+password)},body:form,redirect:'error'});
      const data=await response.json();if(!response.ok||data.status!==(real?'submitted':'preview'))throw Error([data.stage,data.error,typeof data.status==='number'?'HTTP '+data.status:data.status,'HTTP Worker '+response.status,'JPEG '+librarySize(jpeg.size)].filter(Boolean).join(' · '));
-     if(real){cloudUncertain.delete(r.id);cloudAccepted.add(r.id)}
+     if(real)for(const row of batch){cloudUncertain.delete(row.id);cloudAccepted.add(row.id)}
     }
     status.textContent=real?'Epson принял '+cloudAccepted.size+' листов. Физическую печать подтвердите отдельно.':'Тест пройден: '+pending.length+' листов, принтер №'+kind+'. Печать не запускалась.';
    }catch(e){status.textContent='Остановка: '+e.message+(cloudUncertain.size?' · Есть лист с неопределённым статусом. Проверьте историю Epson; он исключён из повторной отправки в этом окне.':'')}
