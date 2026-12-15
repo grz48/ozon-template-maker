@@ -1004,6 +1004,17 @@ async function smallMultiOpen(){
 
 const epsonPasswordKey='epsonWorkerLocalPassword';
 function epsonSavedPassword(){try{return localStorage.getItem(epsonPasswordKey)||''}catch{return ''}}
+function initEpsonSettings(){
+ const settings=$('epsonSettingsBody');if(!settings||settings.dataset.ready)return;settings.dataset.ready='1';
+ const pass=E('input','',settings);pass.type='password';pass.autocomplete='off';pass.placeholder='Пароль администратора Worker';pass.setAttribute('aria-label','Пароль Epson Worker');
+ const passStatus=E('small','',settings);
+ const refreshPass=()=>{passStatus.textContent=epsonSavedPassword()?'Пароль сохранён на этом устройстве':'Пароль не сохранён'};
+ $('settings-epson').addEventListener('toggle',refreshPass);refreshPass();
+ E('small','Хранится в браузере без шифрования. Сохраняйте только на личном устройстве.',settings);
+ B(settings,'Сохранить пароль',()=>{if(!pass.value)return;try{localStorage.setItem(epsonPasswordKey,pass.value);pass.value='';refreshPass()}catch(e){passStatus.textContent='Не удалось сохранить: '+e.message}});
+ B(settings,'Удалить пароль',()=>{try{localStorage.removeItem(epsonPasswordKey);pass.value='';refreshPass()}catch(e){passStatus.textContent=e.message}});
+}
+initEpsonSettings();
 function ensureSmallPanel(){
  if(smallPanel)return smallPanel;
  const panel=E('details','');panel.className='panel fbsCompactGroup';panel.id='fbsSmallGroup';$('fbsQueue').parentElement.before(panel);
@@ -1011,14 +1022,6 @@ function ensureSmallPanel(){
  E('small','16 в комплекте · 8 на А4 · один PNG на артикул.',panel);
  const autoBox=E('div','',panel);autoBox.className='fbsSmallAutoBox';const autoLabel=E('label','',autoBox),auto=E('input','',autoLabel);auto.type='checkbox';auto.setAttribute('aria-label','Автоматически готовить листы 10×7');E('strong','Автоматически готовить листы',autoLabel);E('small','После получения заказов, пока программа открыта. Печать и отметки — только вручную.',autoBox);const autoStatus=E('p','',autoBox);autoStatus.setAttribute('role','status');
  auto.onchange=()=>{const c=viewClient;try{smallAutoSet(c,auto.checked);if(!auto.checked&&smallRun?.automatic){smallRun.cancel=true;smallSay(c,'Автоподготовка остановится после текущего листа.')}if(auto.checked){smallAutoFailures.clear();smallAutoNote(c,'Автоподготовка включена.');}showSmallQueue()}catch(e){auto.checked=smallAutoEnabled(c);smallAutoNote(c,e.message)}};
- const settings=E('details','',panel);E('summary','Настройки облачной печати Epson',settings);
- const pass=E('input','',settings);pass.type='password';pass.autocomplete='off';pass.placeholder='Пароль администратора Worker';pass.setAttribute('aria-label','Пароль Epson Worker');
- const passStatus=E('small','',settings);
- const refreshPass=()=>{passStatus.textContent=epsonSavedPassword()?'Пароль сохранён на этом устройстве':'Пароль не сохранён'};
- settings.addEventListener('toggle',refreshPass);refreshPass();
- E('small','Хранится в браузере без шифрования. Сохраняйте только на личном устройстве.',settings);
- B(settings,'Сохранить пароль',()=>{if(!pass.value)return;try{localStorage.setItem(epsonPasswordKey,pass.value);pass.value='';refreshPass()}catch(e){passStatus.textContent='Не удалось сохранить: '+e.message}});
- B(settings,'Удалить пароль',()=>{try{localStorage.removeItem(epsonPasswordKey);pass.value='';refreshPass()}catch(e){passStatus.textContent=e.message}});
  const status=E('p','',panel);status.setAttribute('role','status');const body=E('div','',panel);
  const tests=E('details','');tests.className='panel fbsCompactGroup';tests.id='fbsTests';$('fbsRuleGroup').after(tests);
  const ts=E('summary','',tests);E('strong','Тестирование',ts);E('small','Проверка раскладки без настоящих заказов',ts);
