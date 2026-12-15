@@ -846,7 +846,7 @@ async function smallOpen(c,g,cut){
   await smallCheckPng(v.blob,dpi);if(!fresh(c)||cut!==smallCut(c)||smallDpi()!==dpi||!smallCurrent(c,g))throw Error('Очередь или DPI изменились');
   const dlg=E('dialog','',document.body);dlg.style='width:min(92vw,720px);max-height:85vh;overflow:auto;background:#20232e;color:#eef0fa;border:1px solid #555;border-radius:12px;padding:16px';
   const url=URL.createObjectURL(v.blob);dlg.addEventListener('close',()=>{URL.revokeObjectURL(url);dlg.remove()},{once:true});
-  B(dlg,'Закрыть',()=>dlg.close());E('h3','Готовый лист А4 · '+article+' · '+dpi+' DPI',dlg);
+  B(dlg,'Закрыть',()=>{if(!serverBusy)dlg.close()});E('h3','Готовый лист А4 · '+article+' · '+dpi+' DPI',dlg);
   E('p',g.units+' комплектов · '+g.pieces+' наклеек · '+g.sheets+' копий одного листа',dlg);
   const im=E('img','',dlg);im.src=url;im.style='width:100%;max-height:420px;object-fit:contain;background:white';
   const printName='FBS_'+article.replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,'_')+'_A4_копий-'+g.sheets+'_'+cut+'_'+dpi+'dpi.png';
@@ -864,6 +864,42 @@ async function smallOpen(c,g,cut){
   });
   send.className='primary';
   E('small','Выберите Epson в системном меню. Передаётся один готовый лист; количество копий задайте в Epson.',dlg);
+  let serverBusy=false,serverLocked=false;
+  const server=B(dlg,'Печать через сервер Epson · '+g.sheets+' копий',async()=>{
+   if(serverBusy||serverLocked)return;
+   const guard=()=>{if(!dlg.open||!fresh(c)||cut!==smallCut(c)||smallDpi()!==dpi||!smallCurrent(c,g))throw Error('Очередь изменилась. Откройте актуальный лист.')};
+   let saved=null;
+   try{
+    guard();if(g.sheets>50)throw Error('За одно задание допускается до 50 листов.');
+    if(!confirm('Отправить '+g.sheets+' копий А4 на принтер №1 (самоклейка)?'))return;
+    let password=epsonSavedPassword()||prompt('Пароль администратора Worker');if(!password)return;
+    serverBusy=true;server.disabled=send.disabled=b.disabled=true;msg.textContent='Подготовка файла для сервера…';
+    const bitmap=await createImageBitmap(v.blob),canvas=document.createElement('canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;
+    let jpeg=null;try{const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0);
+     for(const quality of [0.98,0.95,0.92,0.88,0.84,0.8,0.75,0.7]){jpeg=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));if(jpeg&&jpeg.size<=4000000)break}
+     if(!jpeg||jpeg.size>4000000)throw Error('JPEG превышает предел 4 МБ без уменьшения разрешения');
+    }finally{bitmap.close();canvas.width=canvas.height=1}
+    const form=new FormData();form.append('file',jpeg,'sheet.jpg');form.append('productKind','labels_a4');form.append('copies',String(g.sheets));form.append('postingNumber',g.items.map(l=>l.post.posting_number).join(', ').slice(0,150));form.append('offerId',article);form.append('dryRun','false');
+    for(;;){
+     guard();saved=await epsonRemember(c,g.items,{article,sheet:'A4'},'labels_a4',jpeg,g.sheets,dpi,guard);
+     serverLocked=true;msg.textContent='Отправляем '+g.sheets+' копий через сервер Epson…';
+     const response=await fetch('https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/print',{method:'POST',headers:{Authorization:'Basic '+btoa('admin:'+password)},body:form,redirect:'error'});const raw=await response.text();
+     if(response.status===401&&raw.trim()==='Login required'){
+      epsonUpdate(c,saved.id,{status:'released'});saved=null;serverLocked=false;
+      try{if(epsonSavedPassword()===password)localStorage.removeItem(epsonPasswordKey)}catch{}
+      password=prompt('Пароль отклонён. Введите новый пароль Worker');if(!password)throw Error('Авторизация отменена');continue;
+     }
+     let data;try{data=JSON.parse(raw)}catch{throw Error('Worker HTTP '+response.status+' · '+raw.slice(0,160))}
+     if(!response.ok||data.status!=='submitted')throw Error([data.stage,data.error,'HTTP '+response.status].filter(Boolean).join(' · '));
+     epsonUpdate(c,saved.id,{status:'accepted',acceptedAt:Date.now()});
+     if(!epsonSavedPassword()&&confirm('Запомнить пароль Epson на этом устройстве?'))try{localStorage.setItem(epsonPasswordKey,password)}catch{}
+     msg.textContent='Epson принял '+g.sheets+' листов. Подтвердите физическую печать в истории Epson.';break;
+    }
+   }catch(e){msg.textContent=e.message+(serverLocked?' · Проверьте историю Epson перед повторной отправкой.':'')}
+   finally{serverBusy=false;server.disabled=send.disabled=b.disabled=serverLocked;if(c===viewClient)showSmallQueue()}
+  });server.className='primary';
+  dlg.addEventListener('cancel',e=>{if(serverBusy)e.preventDefault()});
+
   const b=B(dlg,'Скачать PNG · '+g.sheets+' копий',async()=>{
    try{b.disabled=true;if(!fresh(c)||cut!==smallCut(c)||smallDpi()!==dpi||!smallCurrent(c,g))throw Error('Очередь изменилась. Откройте актуальный лист.');const now=await smallGetOriginal(c,g);if(now.hash!==hash||!fresh(c)||cut!==smallCut(c)||smallDpi()!==dpi||!smallCurrent(c,g)||!dlg.open)throw Error('Оригинал или очередь изменились');const a=E('a','');a.href=url;a.download='FBS_'+article.replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,'_')+'_A4_копий-'+g.sheets+'_'+cut+'_'+dpi+'dpi.png';a.click()}catch(e){msg.textContent=e.message}finally{b.disabled=false}
   });
