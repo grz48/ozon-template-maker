@@ -392,6 +392,31 @@ window.stickerRenderFbs=async function(file,r,count,onPage,options={}){
 };
 
 // Batch mode: decode one source and draw one full sheet at a time.
+function addStickerServer(item,r){
+ const button=document.createElement('button'),status=document.createElement('p');button.textContent='Передать на сервер Epson';button.className='primary';status.setAttribute('role','status');item.append(button,status);
+ button.onclick=async()=>{
+  if(busy||button.disabled||!results.includes(r))return;
+  const raw=prompt('Количество копий А4 (принтер №1, самоклейка)','1');if(raw===null||!/^\d+$/.test(raw))return;const copies=Number(raw);if(!Number.isSafeInteger(copies)||copies<1||copies>50){status.textContent='Введите от 1 до 50 копий.';return}
+  if(!confirm('Отправить '+copies+' копий на принтер №1?'))return;
+  let password=localStorage.getItem('epsonWorkerLocalPassword')||prompt('Пароль администратора Worker');if(!password)return;
+  button.disabled=true;let uncertain=false;
+  try{
+   status.textContent='Подготовка файла…';const bitmap=await createImageBitmap(r.blob),canvas=document.createElement('canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;let jpeg;
+   try{const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0);for(const q of [.98,.95,.92,.88,.84,.8,.75,.7]){jpeg=await new Promise(ok=>canvas.toBlob(ok,'image/jpeg',q));if(jpeg&&jpeg.size<=4000000)break}if(!jpeg||jpeg.size>4000000)throw Error('JPEG превышает 4 МБ без уменьшения разрешения')}finally{bitmap.close();canvas.width=canvas.height=1}
+   const form=new FormData();form.append('file',jpeg,'sheet.jpg');form.append('productKind','labels_a4');form.append('copies',String(copies));form.append('postingNumber','MANUAL '+Date.now());form.append('offerId',r.name.slice(0,150));form.append('dryRun','false');
+   for(;;){
+    if(!results.includes(r)||!item.isConnected)throw Error('Лист изменился');
+    status.textContent='Отправляем '+copies+' копий…';uncertain=true;
+    const response=await fetch('https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/print',{method:'POST',headers:{Authorization:'Basic '+btoa('admin:'+password)},body:form,redirect:'error'});const body=await response.text();
+    if(response.status===401&&body.trim()==='Login required'){uncertain=false;if(localStorage.getItem('epsonWorkerLocalPassword')===password)localStorage.removeItem('epsonWorkerLocalPassword');password=prompt('Пароль отклонён. Введите новый пароль');if(!password)throw Error('Авторизация отменена');continue}
+    if(!response.ok||JSON.parse(body).status!=='submitted')throw Error('Worker HTTP '+response.status+' · '+body.slice(0,160));
+    uncertain=false;status.textContent='Epson принял '+copies+' копий. Физическую печать проверьте на принтере.';button.textContent='Напечатать повторно через сервер';break;
+   }
+  }catch(e){status.textContent=e.message+(uncertain?' · Проверьте историю Epson перед повтором.':'')}
+  finally{button.disabled=uncertain}
+ };
+}
+
 async function stickerSeparateSheets(files,c,status){
  const ipp=c.rows*c.cols,second=c.second?await loadImage($('stickerSecond').files[0]):null,errors=[];
  for(const [p,file] of files.entries()){
@@ -415,7 +440,7 @@ async function stickerSeparateSheets(files,c,status){
    const preview=document.createElement('img');preview.src=previewUrl;preview.loading='lazy';preview.alt='Лист '+(p+1)+' — '+file.name;preview.style='width:100%;height:auto;max-height:420px;object-fit:contain;background:white';
    const caption=document.createElement('p');caption.textContent='Лист '+(p+1)+' · '+file.name+' · '+ipp+' наклеек · '+(b.size/1048576).toFixed(1)+' МБ · '+width+'×'+height+' px · '+c.dpi+' DPI';
    const button=document.createElement('button');button.textContent='Передать лист';button.className='primary';button.onclick=()=>saveResult(r);const dl=document.createElement('button');dl.textContent='Скачать PNG';dl.onclick=()=>{if(!busy)downloadSticker(r)};
-   item.append(preview,caption,button,dl);$('stickerResults').append(item);
+   item.append(preview,caption,button,dl);addStickerServer(item,r);$('stickerResults').append(item);
   }catch(e){errors.push(file.name+': '+e.message)}
   finally{if(canvas){canvas.width=canvas.height=1}}
   await new Promise(ok=>setTimeout(ok,0));
@@ -459,7 +484,7 @@ const item=document.createElement('div');item.className='panel';
 const preview=document.createElement('img');preview.src=url;preview.alt='Лист '+(p+1);preview.style='width:100%;height:auto;max-height:420px;object-fit:contain;background:white';
 const caption=document.createElement('p');caption.textContent='Лист '+(p+1)+' · '+(b.size/1048576).toFixed(1)+' МБ · '+canvas.width+'×'+canvas.height+' px · '+c.dpi+' DPI';
 const button=document.createElement('button');button.textContent='Передать лист';button.className='primary';button.onclick=()=>saveResult(r);const dl=document.createElement('button');dl.textContent='Скачать PNG';dl.onclick=()=>{if(!busy)downloadSticker(r)};
-item.append(preview,caption,button,dl);$('stickerResults').append(item);
+item.append(preview,caption,button,dl);addStickerServer(item,r);$('stickerResults').append(item);
 await new Promise(resolve=>setTimeout(resolve,0));
 }
 stickerBatchSaveUi();
