@@ -1327,7 +1327,7 @@ function showSetup(c,lines){
   allShare.hidden=allDownload.hidden=mark.hidden=true;
 
   const cloud=B(controls,'Облачная печать Epson',cloudPrint);cloud.hidden=true;
-  const cloudAccepted=new Set(),cloudUncertain=new Set();
+  const cloudAccepted=new Set(),cloudUncertain=new Set();let cloudAttempted=false;
   async function cloudPrint(){
    if(!live()||!complete||working)return;
    const pending=rows.filter(r=>!cloudAccepted.has(r.id)&&!cloudUncertain.has(r.id));
@@ -1335,10 +1335,10 @@ function showSetup(c,lines){
    const kind=prompt('Тип бумаги для всей партии: 1 — А4 самоклейка, 2 — А4 постеры, 3 — А3 постеры','1');
    const route={'1':'labels_a4','2':'poster_a4','3':'poster_a3'}[kind];if(!route)return;
    if(pending.some(r=>String(r.sheet).toUpperCase()!==(kind==='3'?'A3':'A4'))){status.textContent='Формат партии не совпадает с принтером. Разделите задание.';return}
-   const password=prompt('Пароль администратора Cloudflare Worker');if(!password)return;
+   let password=prompt('Пароль администратора Cloudflare Worker');if(!password)return;
    const real=confirm('ОК — реальная печать '+pending.length+' листов. Отмена — только тест без печати.');
    if(real&&!confirm('Подтвердите отправку на принтер №'+kind+'?'))return;
-   working=true;refreshButtons();
+   cloudAttempted=true;working=true;refreshButtons();
    try{
     if(orderLines.length&&(!fresh(c)||groupSnapshot(currentLines(c).filter(l=>orderLines.some(o=>o.key===l.key)))!==snapshot))throw Error('Заказ изменился. Обновите заказы.');
     const batches=new Map(),hashes=new WeakMap();
@@ -1349,7 +1349,9 @@ function showSetup(c,lines){
      if(!batches.has(key))batches.set(key,[]);
      batches.get(key).push(row);
     }
+    let batchIndex=0;
     for(const batch of batches.values()){
+     batchIndex++;
      const r=batch[0];
      guard();
      const bitmap=await createImageBitmap(r.blob);const canvas=document.createElement('canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;
@@ -1358,10 +1360,20 @@ function showSetup(c,lines){
      try{for(const quality of [0.98,0.95,0.92,0.88,0.84,0.8,0.75,0.7]){jpeg=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));if(jpeg&&jpeg.size<=limit)break}
      if(!jpeg||jpeg.size>limit)throw Error('JPEG превышает безопасный предел 4 МБ без уменьшения разрешения');}finally{canvas.width=canvas.height=1;}
      const form=new FormData();form.append('file',jpeg,'sheet.jpg');form.append('productKind',route);form.append('copies',String(batch.length));form.append('postingNumber',title.slice(0,150));form.append('offerId',(r.article+' / '+r.id).slice(0,150));form.append('dryRun',String(!real));
-     status.textContent=(real?'Отправка':'Тест')+' листа '+r.id+' / '+rows.length+' · Копий: '+batch.length+' · PNG '+librarySize(r.blob.size)+' → JPEG '+librarySize(jpeg.size);
+     status.textContent=(real?'Отправка':'Тест')+' задания '+batchIndex+' / '+batches.size+' · Копий: '+batch.length+' · PNG '+librarySize(r.blob.size)+' → JPEG '+librarySize(jpeg.size);
      guard();if(real)for(const row of batch)cloudUncertain.add(row.id);
-     const response=await fetch('https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/print',{method:'POST',headers:{Authorization:'Basic '+btoa('admin:'+password)},body:form,redirect:'error'});
-     const data=await response.json();if(!response.ok||data.status!==(real?'submitted':'preview'))throw Error([data.stage,data.error,typeof data.status==='number'?'HTTP '+data.status:data.status,'HTTP Worker '+response.status,'JPEG '+librarySize(jpeg.size)].filter(Boolean).join(' · '));
+     let response,raw;
+     for(;;){
+      guard();
+      if(real)for(const row of batch)cloudUncertain.add(row.id);
+      response=await fetch('https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/print',{method:'POST',headers:{Authorization:'Basic '+btoa('admin:'+password)},body:form,redirect:'error'});
+      raw=await response.text();
+      if(response.status!==401||raw.trim()!=='Login required')break;
+      for(const row of batch)cloudUncertain.delete(row.id);
+      password=prompt('Worker отклонил авторизацию. Введите правильный пароль администратора. Отмена — сохранить подготовленную партию.');
+      if(!password)throw Error('Авторизация отменена. Листы сохранены в этом окне');
+     }
+     let data;try{data=JSON.parse(raw)}catch{throw Error('Worker HTTP '+response.status+' · '+raw.slice(0,160))}if(!response.ok||data.status!==(real?'submitted':'preview'))throw Error([data.stage,data.error,typeof data.status==='number'?'HTTP '+data.status:data.status,'HTTP Worker '+response.status,'JPEG '+librarySize(jpeg.size)].filter(Boolean).join(' · '));
      if(real)for(const row of batch){cloudUncertain.delete(row.id);cloudAccepted.add(row.id)}
     }
     status.textContent=real?'Epson принял '+cloudAccepted.size+' листов. Физическую печать подтвердите отдельно.':'Тест пройден: '+pending.length+' листов, принтер №'+kind+'. Печать не запускалась.';
@@ -1370,8 +1382,8 @@ function showSetup(c,lines){
   }
   const output=E('div','',d);
   function showPlan(){const v=getPlan();plan.replaceChildren();if(!v){plan.textContent='Укажите целое количество комплектов.';generate.disabled=true;return}
-   for(let n=0;n<v.a.length;n++){const x=v.a[n],p=v.p[n];E('small',x.m.article+' · '+x.q+' компл./шт. · '+p.pieces+' изделий · '+p.sheets+' листов '+x.r.sheet+' · '+x.r.paper,plan)}
-   E('strong','Всего: '+v.total+' листов',plan);if(v.total>50)E('small','За одно задание на телефоне допускается до 50 листов. Разделите печать.',plan);
+   for(let n=0;n<v.a.length;n++){const x=v.a[n],p=v.p[n];E('small',x.m.article+' · '+x.q+' компл./шт. · '+p.pieces+' изделий · '+p.sheets+' листов '+x.r.sheet+' · '+x.r.paper,plan).style.display='block'}
+   E('strong','Всего: '+v.total+' листов',plan).style.display='block';if(v.total>50)E('small','За одно задание на телефоне допускается до 50 листов. Разделите печать.',plan);
    generate.disabled=working||complete||v.total>50||(!cut.hidden&&!cut.value);
   }
   qty.oninput=cut.onchange=showPlan;
@@ -1380,7 +1392,7 @@ function showSetup(c,lines){
    const unavailable=working||!complete||!live();
    allShare.hidden=allDownload.hidden=!complete||rows.length<2;allShare.disabled=unavailable||rows.length>10||bytes>50*1024*1024||!navigator.share||!navigator.canShare;allDownload.disabled=unavailable;
    mark.hidden=!complete;mark.disabled=unavailable||!!job?.printed;
-   cloud.hidden=!complete;cloud.disabled=unavailable||!!job?.printed;
+   cloud.hidden=!complete;cloud.disabled=unavailable||!!job?.printed;cloud.textContent=cloudAttempted?'Продолжить печать Epson':'Облачная печать Epson';
    for(const r of rows){r.shareBtn.disabled=unavailable;r.downloadBtn.disabled=unavailable}
   }
   function clear(){for(const r of rows)URL.revokeObjectURL(r.url);rows=[];bytes=0;output.replaceChildren()}
