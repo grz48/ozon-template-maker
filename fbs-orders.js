@@ -1002,6 +1002,8 @@ async function smallMultiOpen(){
  finally{loading=false;if(dlg.open&&smallTestDialog===dlg)lock(false)}
 }
 
+const epsonPasswordKey='epsonWorkerLocalPassword';
+function epsonSavedPassword(){try{return localStorage.getItem(epsonPasswordKey)||''}catch{return ''}}
 function ensureSmallPanel(){
  if(smallPanel)return smallPanel;
  const panel=E('details','');panel.className='panel fbsCompactGroup';panel.id='fbsSmallGroup';$('fbsQueue').parentElement.before(panel);
@@ -1009,6 +1011,14 @@ function ensureSmallPanel(){
  E('small','16 в комплекте · 8 на А4 · один PNG на артикул.',panel);
  const autoBox=E('div','',panel);autoBox.className='fbsSmallAutoBox';const autoLabel=E('label','',autoBox),auto=E('input','',autoLabel);auto.type='checkbox';auto.setAttribute('aria-label','Автоматически готовить листы 10×7');E('strong','Автоматически готовить листы',autoLabel);E('small','После получения заказов, пока программа открыта. Печать и отметки — только вручную.',autoBox);const autoStatus=E('p','',autoBox);autoStatus.setAttribute('role','status');
  auto.onchange=()=>{const c=viewClient;try{smallAutoSet(c,auto.checked);if(!auto.checked&&smallRun?.automatic){smallRun.cancel=true;smallSay(c,'Автоподготовка остановится после текущего листа.')}if(auto.checked){smallAutoFailures.clear();smallAutoNote(c,'Автоподготовка включена.');}showSmallQueue()}catch(e){auto.checked=smallAutoEnabled(c);smallAutoNote(c,e.message)}};
+ const settings=E('details','',panel);E('summary','Настройки облачной печати Epson',settings);
+ const pass=E('input','',settings);pass.type='password';pass.autocomplete='off';pass.placeholder='Пароль администратора Worker';pass.setAttribute('aria-label','Пароль Epson Worker');
+ const passStatus=E('small','',settings);
+ const refreshPass=()=>{passStatus.textContent=epsonSavedPassword()?'Пароль сохранён на этом устройстве':'Пароль не сохранён'};
+ settings.addEventListener('toggle',refreshPass);refreshPass();
+ E('small','Хранится в браузере без шифрования. Сохраняйте только на личном устройстве.',settings);
+ B(settings,'Сохранить пароль',()=>{if(!pass.value)return;try{localStorage.setItem(epsonPasswordKey,pass.value);pass.value='';refreshPass()}catch(e){passStatus.textContent='Не удалось сохранить: '+e.message}});
+ B(settings,'Удалить пароль',()=>{try{localStorage.removeItem(epsonPasswordKey);pass.value='';refreshPass()}catch(e){passStatus.textContent=e.message}});
  const status=E('p','',panel);status.setAttribute('role','status');const body=E('div','',panel);
  const tests=E('details','');tests.className='panel fbsCompactGroup';tests.id='fbsTests';$('fbsRuleGroup').after(tests);
  const ts=E('summary','',tests);E('strong','Тестирование',ts);E('small','Проверка раскладки без настоящих заказов',ts);
@@ -1335,7 +1345,7 @@ function showSetup(c,lines){
    const kind=prompt('Тип бумаги для всей партии: 1 — А4 самоклейка, 2 — А4 постеры, 3 — А3 постеры','1');
    const route={'1':'labels_a4','2':'poster_a4','3':'poster_a3'}[kind];if(!route)return;
    if(pending.some(r=>String(r.sheet).toUpperCase()!==(kind==='3'?'A3':'A4'))){status.textContent='Формат партии не совпадает с принтером. Разделите задание.';return}
-   let password=prompt('Пароль администратора Cloudflare Worker');if(!password)return;
+   let password=epsonSavedPassword()||prompt('Пароль администратора Cloudflare Worker');if(!password)return;
    const real=confirm('ОК — реальная печать '+pending.length+' листов. Отмена — только тест без печати.');
    if(real&&!confirm('Подтвердите отправку на принтер №'+kind+'?'))return;
    cloudAttempted=true;working=true;refreshButtons();
@@ -1349,7 +1359,7 @@ function showSetup(c,lines){
      if(!batches.has(key))batches.set(key,[]);
      batches.get(key).push(row);
     }
-    let batchIndex=0;
+    let batchIndex=0,askedToSavePassword=false;
     for(const batch of batches.values()){
      batchIndex++;
      const r=batch[0];
@@ -1370,10 +1380,12 @@ function showSetup(c,lines){
       raw=await response.text();
       if(response.status!==401||raw.trim()!=='Login required')break;
       for(const row of batch)cloudUncertain.delete(row.id);
+      try{if(epsonSavedPassword()===password)localStorage.removeItem(epsonPasswordKey)}catch{}
       password=prompt('Worker отклонил авторизацию. Введите правильный пароль администратора. Отмена — сохранить подготовленную партию.');
       if(!password)throw Error('Авторизация отменена. Листы сохранены в этом окне');
      }
      let data;try{data=JSON.parse(raw)}catch{throw Error('Worker HTTP '+response.status+' · '+raw.slice(0,160))}if(!response.ok||data.status!==(real?'submitted':'preview'))throw Error([data.stage,data.error,typeof data.status==='number'?'HTTP '+data.status:data.status,'HTTP Worker '+response.status,'JPEG '+librarySize(jpeg.size)].filter(Boolean).join(' · '));
+     if(!epsonSavedPassword()&&!askedToSavePassword){askedToSavePassword=true;if(confirm('Запомнить пароль Epson на этом устройстве?')){try{localStorage.setItem(epsonPasswordKey,password)}catch{}}}
      if(real)for(const row of batch){cloudUncertain.delete(row.id);cloudAccepted.add(row.id)}
     }
     status.textContent=real?'Epson принял '+cloudAccepted.size+' листов. Физическую печать подтвердите отдельно.':'Тест пройден: '+pending.length+' листов, принтер №'+kind+'. Печать не запускалась.';
