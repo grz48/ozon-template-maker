@@ -1029,6 +1029,14 @@ function showSmallQueue(){
  const select=E('select','',controls);E('option','Выберите линии реза',select).value='';E('option','Белые линии',select).value='white';E('option','Чёрные линии',select).value='black';select.value=cut;select.disabled=!!smallRun;
  select.onchange=()=>{try{localStorage.setItem(smallCutKey(c),select.value);scheduleAutoBackup();smallSay(c,'');showSmallQueue()}catch(e){smallSay(c,e.message)}};
  const start=B(controls,'Подготовить все 10×7',()=>smallRunGroups(c,groups,cut));start.disabled=!!smallRun||!cut||!groups.length;
+ const batchPrint=B(controls,'Подготовить всю партию к печати Epson',()=>{
+  const ready=currentLines(c).filter(l=>l.post.status==='awaiting_packaging'&&l.left&&l.ready&&smallRule(l.r));
+  if(!ready.length)return;
+  const grouped=new Map();
+  for(const l of ready){const k=l.m.article;if(!grouped.has(k))grouped.set(k,{m:l.m,r:l.r,q:0});grouped.get(k).q+=l.left}
+  openLibraryPrint(c,[...grouped.values()],ready,()=>render(false));
+ });batchPrint.disabled=!!smallRun||!cut||!groups.length;
+ E('small','Вся партия 10×7: подготовьте листы, затем отправьте их одной кнопкой на принтер №1. Другие форматы пока отдельно.',ui.body);
  if(smallRun)B(controls,'Остановить после текущего листа',()=>{smallRun.cancel=true;if(smallRun.automatic){try{smallAutoSet(c,false);ui.auto.checked=false;smallAutoNote(c,'Автоподготовка выключена.')}catch(e){smallAutoNote(c,e.message)}}smallSay(c,'Остановка после текущего листа…')});
  if(!groups.length)E('p','Нет готовых к расчёту партий 10×7. Привяжите оригинал и задайте правило категории: 7×10 см, 16 / 8, А4.',ui.body);
  if(unconfigured.length)E('small','Без исходника или правил: '+unconfigured.length+' позиций всех форматов. Они показаны в общей очереди и не включены в расчёт 10×7.',ui.body);
@@ -1333,10 +1341,10 @@ function showSetup(c,lines){
    working=true;refreshButtons();
    try{
     if(orderLines.length&&(!fresh(c)||groupSnapshot(currentLines(c).filter(l=>orderLines.some(o=>o.key===l.key)))!==snapshot))throw Error('Заказ изменился. Обновите заказы.');
-    const batches=new Map();
+    const batches=new Map(),hashes=new WeakMap();
     for(const row of pending){
      guard();
-     const hash=await originalHash(row.blob);
+     let hash=hashes.get(row.blob);if(!hash){hash=await originalHash(row.blob);hashes.set(row.blob,hash)}
      const key=JSON.stringify([row.sheet,row.article,hash]);
      if(!batches.has(key))batches.set(key,[]);
      batches.get(key).push(row);
@@ -1406,7 +1414,8 @@ function showSetup(c,lines){
      const progress=msg=>{guard();status.textContent='Лист '+(index+1)+' / '+v.total+' · '+msg};
      if(smallRule(x.r)){
       // Full 16-piece packs always use two identical 8-piece sheets; render once.
-      const blob=await smallRender(original.source,x.r,cut.value,progress,dpi);
+      const cached=await smallCacheRead(smallCacheKey(c,x.m.article,cut.value,dpi));
+      const blob=smallValidCache(cached,original.meta.sha256,smallScriptUrl())&&await originalHash(cached.blob)===cached.sheetSha?cached.blob:await smallRender(original.source,x.r,cut.value,progress,dpi);
       for(let page=1;page<=p.sheets;page++)await add(blob,page);
      }else await window.stickerRenderFbs(original.source,x.r,p.pieces,add,{dpi,progress});
     }
