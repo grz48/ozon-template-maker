@@ -1317,6 +1317,38 @@ function showSetup(c,lines){
   const allDownload=B(controls,'Скачать все PNG',downloadAll);
   const mark=B(controls,'Подтвердить: распечатано',markDone);
   allShare.hidden=allDownload.hidden=mark.hidden=true;
+
+  const cloud=B(controls,'Облачная печать Epson',cloudPrint);cloud.hidden=true;
+  const cloudAccepted=new Set(),cloudUncertain=new Set();
+  async function cloudPrint(){
+   if(!live()||!complete||working)return;
+   const pending=rows.filter(r=>!cloudAccepted.has(r.id)&&!cloudUncertain.has(r.id));
+   if(!pending.length){status.textContent='Нет новых листов. Проверьте историю Epson перед повторной печатью.';return}
+   const kind=prompt('Тип бумаги для всей партии: 1 — А4 самоклейка, 2 — А4 постеры, 3 — А3 постеры','1');
+   const route={'1':'labels_a4','2':'poster_a4','3':'poster_a3'}[kind];if(!route)return;
+   if(pending.some(r=>String(r.sheet).toUpperCase()!==(kind==='3'?'A3':'A4'))){status.textContent='Формат партии не совпадает с принтером. Разделите задание.';return}
+   const password=prompt('Пароль администратора Cloudflare Worker');if(!password)return;
+   const real=confirm('ОК — реальная печать '+pending.length+' листов. Отмена — только тест без печати.');
+   if(real&&!confirm('Подтвердите отправку на принтер №'+kind+'?'))return;
+   working=true;refreshButtons();
+   try{
+    if(orderLines.length&&(!fresh(c)||groupSnapshot(currentLines(c).filter(l=>orderLines.some(o=>o.key===l.key)))!==snapshot))throw Error('Заказ изменился. Обновите заказы.');
+    for(const r of pending){
+     guard();
+     const bitmap=await createImageBitmap(r.blob);const canvas=document.createElement('canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;
+     const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0);bitmap.close();
+     const jpeg=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',1));canvas.width=canvas.height=1;if(!jpeg)throw Error('Не удалось создать JPEG');
+     const form=new FormData();form.append('file',jpeg,'sheet.jpg');form.append('productKind',route);form.append('copies','1');form.append('postingNumber',title.slice(0,150));form.append('offerId',(r.article+' / '+r.id).slice(0,150));form.append('dryRun',String(!real));
+     status.textContent=(real?'Отправка':'Тест')+' листа '+r.id+' / '+rows.length;
+     guard();if(real)cloudUncertain.add(r.id);
+     const response=await fetch('https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/print',{method:'POST',headers:{Authorization:'Basic '+btoa('admin:'+password)},body:form,redirect:'error'});
+     const data=await response.json();if(!response.ok||data.status!==(real?'submitted':'preview'))throw Error(data.error||data.stage||data.status||('HTTP '+response.status));
+     if(real){cloudUncertain.delete(r.id);cloudAccepted.add(r.id)}
+    }
+    status.textContent=real?'Epson принял '+cloudAccepted.size+' листов. Физическую печать подтвердите отдельно.':'Тест пройден: '+pending.length+' листов, принтер №'+kind+'. Печать не запускалась.';
+   }catch(e){status.textContent='Остановка: '+e.message+(cloudUncertain.size?' · Есть лист с неопределённым статусом. Проверьте историю Epson; он исключён из повторной отправки в этом окне.':'')}
+   finally{working=false;if(live())refreshButtons()}
+  }
   const output=E('div','',d);
   function showPlan(){const v=getPlan();plan.replaceChildren();if(!v){plan.textContent='Укажите целое количество комплектов.';generate.disabled=true;return}
    for(let n=0;n<v.a.length;n++){const x=v.a[n],p=v.p[n];E('small',x.m.article+' · '+x.q+' компл./шт. · '+p.pieces+' изделий · '+p.sheets+' листов '+x.r.sheet+' · '+x.r.paper,plan)}
@@ -1329,6 +1361,7 @@ function showSetup(c,lines){
    const unavailable=working||!complete||!live();
    allShare.hidden=allDownload.hidden=!complete||rows.length<2;allShare.disabled=unavailable||rows.length>10||bytes>50*1024*1024||!navigator.share||!navigator.canShare;allDownload.disabled=unavailable;
    mark.hidden=!complete;mark.disabled=unavailable||!!job?.printed;
+   cloud.hidden=!complete;cloud.disabled=unavailable||!!job?.printed;
    for(const r of rows){r.shareBtn.disabled=unavailable;r.downloadBtn.disabled=unavailable}
   }
   function clear(){for(const r of rows)URL.revokeObjectURL(r.url);rows=[];bytes=0;output.replaceChildren()}
@@ -1354,7 +1387,7 @@ function showSetup(c,lines){
       const box=E('div','',output);box.className='fbsLine';E('p',x.m.article+' · Лист '+page+' · '+x.r.sheet+' · '+dpi+' DPI · '+librarySize(blob.size),box);
       const im=E('img','',box);im.src=url;im.loading='lazy';im.alt='Лист '+id;im.style='width:100%;max-height:420px;object-fit:contain;background:white';
       const actions=E('div','',box);actions.className='fbsActions';
-      const row={id,name,blob,url};rows.push(row);
+      const row={id,name,blob,url,sheet:x.r.sheet,article:x.m.article};rows.push(row);
       row.shareBtn=B(actions,'Передать лист',()=>share([row]));row.shareBtn.className='primary';
       row.downloadBtn=B(actions,'Скачать PNG',()=>{if(complete&&live()&&!working){libraryDownload(row.blob,row.name);downloaded.add(row.id);status.textContent='Запрошено скачивание '+row.name;persist()}});
       row.shareBtn.disabled=row.downloadBtn.disabled=true;status.textContent='Подготовлено '+index+' из '+v.total+' листов';
