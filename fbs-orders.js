@@ -1337,12 +1337,14 @@ function showSetup(c,lines){
      guard();
      const bitmap=await createImageBitmap(r.blob);const canvas=document.createElement('canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;
      const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0);bitmap.close();
-     const jpeg=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',1));canvas.width=canvas.height=1;if(!jpeg)throw Error('Не удалось создать JPEG');
+     let jpeg=null;const limit=4000000;
+     try{for(const quality of [0.98,0.95,0.92,0.88,0.84,0.8,0.75,0.7]){jpeg=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));if(jpeg&&jpeg.size<=limit)break}
+     if(!jpeg||jpeg.size>limit)throw Error('JPEG превышает безопасный предел 4 МБ без уменьшения разрешения');}finally{canvas.width=canvas.height=1;}
      const form=new FormData();form.append('file',jpeg,'sheet.jpg');form.append('productKind',route);form.append('copies','1');form.append('postingNumber',title.slice(0,150));form.append('offerId',(r.article+' / '+r.id).slice(0,150));form.append('dryRun',String(!real));
-     status.textContent=(real?'Отправка':'Тест')+' листа '+r.id+' / '+rows.length;
+     status.textContent=(real?'Отправка':'Тест')+' листа '+r.id+' / '+rows.length+' · PNG '+librarySize(r.blob.size)+' → JPEG '+librarySize(jpeg.size);
      guard();if(real)cloudUncertain.add(r.id);
      const response=await fetch('https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/print',{method:'POST',headers:{Authorization:'Basic '+btoa('admin:'+password)},body:form,redirect:'error'});
-     const data=await response.json();if(!response.ok||data.status!==(real?'submitted':'preview'))throw Error(data.error||data.stage||data.status||('HTTP '+response.status));
+     const data=await response.json();if(!response.ok||data.status!==(real?'submitted':'preview'))throw Error([data.stage,data.error,typeof data.status==='number'?'HTTP '+data.status:data.status,'HTTP Worker '+response.status,'JPEG '+librarySize(jpeg.size)].filter(Boolean).join(' · '));
      if(real){cloudUncertain.delete(r.id);cloudAccepted.add(r.id)}
     }
     status.textContent=real?'Epson принял '+cloudAccepted.size+' листов. Физическую печать подтвердите отдельно.':'Тест пройден: '+pending.length+' листов, принтер №'+kind+'. Печать не запускалась.';
