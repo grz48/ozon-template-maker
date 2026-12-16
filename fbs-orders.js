@@ -1467,20 +1467,38 @@ function showSetup(c,lines){
 
   const cloud=B(controls,'Облачная печать Epson',cloudPrint);cloud.hidden=true;
   const cloudAccepted=new Set(),cloudUncertain=new Set();let cloudAttempted=false;
+  const cloudProgress=E('div','',d);cloudProgress.hidden=true;cloudProgress.setAttribute('aria-live','polite');
+  function chooseCloud(batches,route){
+   return new Promise(resolve=>{
+    const dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog';dlg.style='box-sizing:border-box;width:min(92vw,600px);max-height:85dvh;overflow:auto;background:#20232e;color:#eef0fa;border:1px solid #555;border-radius:14px;padding:16px';
+    E('h3','Облачная печать Epson',dlg);E('p',epsonKinds[route]+' · '+batches.reduce((n,b)=>n+b.length,0)+' листов',dlg);
+    const multi=route==='labels_a4'&&trackEpson,fields={};let result=null;
+    let last=[];try{last=JSON.parse(localStorage.getItem('epsonLastPrinters:'+route)||'[]')}catch{}
+    if(!Array.isArray(last)||!last.length)last=[epsonRoutes()[route]];
+    for(const id of ['1','2','3']){
+     const label=E('label','',dlg);label.style='display:flex;align-items:center;gap:12px;padding:14px;margin:8px 0;border:1px solid #555;border-radius:10px';
+     const input=E('input','',label);input.type=multi?'checkbox':'radio';input.name='epsonTarget';input.checked=multi?last.includes(id):id===last[0];fields[id]=input;E('strong','Принтер №'+id,label);
+    }
+    const preview=E('div','',dlg);E('small','На всех выбранных принтерах должна быть подходящая бумага. Одинаковые эскизы не разделяются.',dlg);
+    const print=B(dlg,'Отправить на печать',()=>finish(true));print.className='primary';const test=B(dlg,'Тест без печати',()=>finish(false));B(dlg,'Отмена',()=>dlg.close());
+    const selected=()=>Object.keys(fields).filter(id=>fields[id].checked);
+    function plan(ids){const loads=Object.fromEntries(ids.map(id=>[id,0]));return batches.map(batch=>{const kind=ids.reduce((a,b)=>loads[a]<=loads[b]?a:b);loads[kind]+=batch.length;return {batch,kind}})}
+    function update(){const ids=selected();preview.replaceChildren();print.disabled=test.disabled=!ids.length;if(!ids.length)return;const jobs=plan(ids);for(const id of ids){const own=jobs.filter(j=>j.kind===id);E('p','Принтер №'+id+' · '+own.length+' заданий · '+own.reduce((n,j)=>n+j.batch.length,0)+' листов',preview)}}
+    function finish(real){const ids=selected();if(!ids.length)return;try{localStorage.setItem('epsonLastPrinters:'+route,JSON.stringify(ids))}catch{}result={real,printers:ids,jobs:plan(ids)};dlg.close()}
+    for(const field of Object.values(fields))field.onchange=update;
+    dlg.addEventListener('close',()=>{dlg.remove();resolve(result)},{once:true});dlg.showModal();update();
+   });
+  }
   async function cloudPrint(){
    if(!live()||!complete||working)return;
    const pending=rows.filter(r=>!cloudAccepted.has(r.id)&&!cloudUncertain.has(r.id));
    if(!pending.length){status.textContent='Нет новых листов. Проверьте историю Epson перед повторной печатью.';return}
    const types=[...new Set(items.map(epsonItemKind))];if(types.length>1){status.textContent='Разные типы товаров: отправьте их отдельными партиями.';return}
    const route=types[0]||({'1':'labels_a4','2':'poster_a4','3':'poster_a3'}[prompt('Тип бумаги: 1 — А4 самоклейка, 2 — А4 постеры, 3 — А3 постеры','1')]);if(!route)return;
-   const selected=route==='labels_a4'&&trackEpson?prompt('Принтеры для партии: 1, 2, 3 или несколько через запятую (например 1,2,3). На всех должна быть самоклейка А4.',epsonRoutes()[route]):epsonChoosePrinter(route);
-   if(!selected)return;const printers=[...new Set(selected.split(',').map(x=>x.trim()))];if(printers.some(x=>!['1','2','3'].includes(x))){status.textContent='Укажите номера принтеров через запятую.';return}
-   if(pending.some(r=>String(r.sheet).toUpperCase()!==(route==='poster_a3'?'A3':'A4'))){status.textContent='Формат партии не совпадает с принтером. Разделите задание.';return}
-   let password=epsonSavedPassword()||prompt('Пароль администратора Cloudflare Worker');if(!password)return;
-   const real=confirm('ОК — реальная печать '+pending.length+' листов. Отмена — только тест без печати.');
-   if(real&&!confirm('Подтвердите отправку на принтеры № '+printers.join(', ')+'? На всех должна быть подходящая бумага.'))return;
-   cloudAttempted=true;working=true;refreshButtons();
+   if(pending.some(r=>String(r.sheet).toUpperCase()!==(route==='poster_a3'?'A3':'A4'))){status.textContent='Формат партии не совпадает с принтером.';return}
+   working=true;refreshButtons();cloudProgress.hidden=false;cloudProgress.replaceChildren();let current=null,real=false;
    try{
+    status.textContent='Группировка одинаковых листов…';
     if(orderLines.length&&(!fresh(c)||groupSnapshot(currentLines(c).filter(l=>orderLines.some(o=>o.key===l.key)))!==snapshot))throw Error('Заказ изменился. Обновите заказы.');
     if(orderLines.some(l=>epsonBlocked(c).has(l.key))&&!trackEpson)throw Error('Позиции уже отправлялись. Проверьте историю Epson.');
     const batches=new Map(),hashes=new WeakMap();
@@ -1491,9 +1509,17 @@ function showSetup(c,lines){
      if(!batches.has(key))batches.set(key,[]);
      batches.get(key).push(row);
     }
-    let batchIndex=0,askedToSavePassword=false;const loads=Object.fromEntries(printers.map(id=>[id,0]));
-    for(const batch of [...batches.values()].sort((a,b)=>b.length-a.length)){
-     const kind=printers.reduce((a,b)=>loads[a]<=loads[b]?a:b);loads[kind]+=batch.length;
+    const choice=await chooseCloud([...batches.values()].sort((a,b)=>b.length-a.length),route);if(!choice){status.textContent='Отправка отменена.';return}
+    const {printers,jobs}=choice;real=choice.real;guard();
+    let password=epsonSavedPassword()||prompt('Пароль администратора Cloudflare Worker');if(!password)return;
+    cloudAttempted=true;
+    const overall=E('p','',cloudProgress),bar=E('progress','',cloudProgress);bar.max=pending.length;bar.value=0;bar.style='width:100%';
+    const panels={};for(const id of printers){const panel=E('div','',cloudProgress);panel.style='border:1px solid #555;border-radius:10px;padding:10px;margin:8px 0';E('strong','Принтер №'+id,panel);const info=E('p','',panel),meter=E('progress','',panel);meter.style='width:100%';const own=jobs.filter(j=>j.kind===id);meter.max=Math.max(1,own.reduce((n,j)=>n+j.batch.length,0));meter.value=0;panels[id]={info,meter};for(const j of own){j.state='Ожидает';j.label=E('small','',panel);j.label.style.display='block'}}
+    function paint(){const done=jobs.filter(j=>j.done).reduce((n,j)=>n+j.batch.length,0);bar.value=done;overall.textContent=(real?'Принято сервером':'Проверено')+' '+done+' / '+pending.length+' листов · '+Math.floor(done/pending.length*100)+'% · заданий '+jobs.filter(j=>j.done).length+'/'+jobs.length;for(const id of printers){const own=jobs.filter(j=>j.kind===id),n=own.filter(j=>j.done).reduce((a,j)=>a+j.batch.length,0),total=own.reduce((a,j)=>a+j.batch.length,0);panels[id].meter.value=n;panels[id].info.textContent=n+' / '+total+' листов · '+own.filter(j=>j.done).length+'/'+own.length+' заданий';for(const j of own)j.label.textContent=j.batch[0].article+' · '+j.batch.length+' коп. · '+j.state}}
+    paint();
+    let batchIndex=0,askedToSavePassword=false;
+    for(const entry of jobs){
+     current=entry;const {batch,kind}=entry;entry.state='Подготовка JPEG';paint();
      batchIndex++;
      const r=batch[0];
      guard();
@@ -1509,13 +1535,14 @@ function showSetup(c,lines){
      let response,raw;
      for(;;){
       guard();
-      await epsonVerifyRoute(form,route,kind,password);guard();
+      entry.state='Проверка маршрута';paint();await epsonVerifyRoute(form,route,kind,password);guard();
       if(real&&trackEpson&&!saved){
        const lines=orderLines.filter(l=>l.m.article===r.article);
        if(!lines.length||lines.some(l=>!smallRule(l.r))||sum(lines,l=>l.plan.sheets)!==batch.length)throw Error('Не удалось однозначно связать листы с заказами');
        saved=await epsonRemember(c,lines,r,route,jpeg,batch.length,dpi,guard,kind);
       }
       if(real)for(const row of batch)cloudUncertain.add(row.id);
+      entry.state='Отправка '+librarySize(jpeg.size);paint();
       response=await fetch('https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/print',{method:'POST',headers:{Authorization:'Basic '+btoa('admin:'+password)},body:form,redirect:'error'});
       raw=await response.text();
       if(response.status!==401||raw.trim()!=='Login required')break;
@@ -1529,9 +1556,10 @@ function showSetup(c,lines){
      if(saved)epsonUpdate(c,saved.id,{status:'accepted',acceptedAt:Date.now()});
      if(!epsonSavedPassword()&&!askedToSavePassword){askedToSavePassword=true;if(confirm('Запомнить пароль Epson на этом устройстве?')){try{localStorage.setItem(epsonPasswordKey,password)}catch{}}}
      if(real)for(const row of batch){cloudUncertain.delete(row.id);cloudAccepted.add(row.id)}
+     entry.done=true;entry.state=real?'Принято Epson':'Тест пройден';paint();current=null;
     }
     status.textContent=real?'Epson принял '+cloudAccepted.size+' листов. Физическую печать подтвердите отдельно в истории Epson.':'Тест пройден: '+pending.length+' листов, принтеры № '+printers.join(', ')+'. Печать не запускалась.';
-   }catch(e){status.textContent='Остановка: '+e.message+(cloudUncertain.size?' · Есть лист с неопределённым статусом. Проверьте историю Epson перед повтором.':'')}
+   }catch(e){if(current?.label){current.label.textContent=current.batch[0].article+' · '+(current.batch.some(r=>cloudUncertain.has(r.id))?'Статус неизвестен':'Остановлено')+' · '+e.message}status.textContent='Остановка: '+e.message+(cloudUncertain.size?' · Есть лист с неопределённым статусом. Проверьте историю Epson перед повтором.':'')}
    finally{working=false;if(live())refreshButtons();if(trackEpson&&c===viewClient)showSmallQueue()}
   }
   const output=E('div','',d);
