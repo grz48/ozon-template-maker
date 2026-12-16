@@ -1165,8 +1165,8 @@ function ensureSmallPanel(){
  if(smallPanel)return smallPanel;
  const panel=E('details','');panel.className='panel fbsCompactGroup';panel.id='fbsSmallGroup';$('fbsQueue').parentElement.before(panel);
  const summary=E('summary','',panel);E('strong','Подготовка к печати · 10×7',summary);const count=E('small','Наклейки 10×7',summary);
- E('small','16 в комплекте · 8 на А4 · один PNG на артикул.',panel);
- const autoBox=E('div','',panel);autoBox.className='fbsSmallAutoBox';const autoLabel=E('label','',autoBox),auto=E('input','',autoLabel);auto.type='checkbox';auto.setAttribute('aria-label','Автоматически готовить листы 10×7');E('strong','Автоматически готовить листы',autoLabel);E('small','После получения заказов, пока программа открыта. Печать и отметки — только вручную.',autoBox);const autoStatus=E('p','',autoBox);autoStatus.setAttribute('role','status');
+ E('small','А4 · 8 наклеек на листе · 16 в комплекте',panel);
+ const autoBox=E('div','',panel);autoBox.className='fbsSmallAutoBox';const autoLabel=E('label','',autoBox),auto=E('input','',autoLabel);auto.type='checkbox';auto.setAttribute('aria-label','Автоматически готовить листы 10×7');E('strong','Автоподготовка листов',autoLabel);const autoStatus=E('p','',autoBox);autoStatus.setAttribute('role','status');
  auto.onchange=()=>{const c=viewClient;try{smallAutoSet(c,auto.checked);if(!auto.checked&&smallRun?.automatic){smallRun.cancel=true;smallSay(c,'Автоподготовка остановится после текущего листа.')}if(auto.checked){smallAutoFailures.clear();smallAutoNote(c,'Автоподготовка включена.');}showSmallQueue()}catch(e){auto.checked=smallAutoEnabled(c);smallAutoNote(c,e.message)}};
  const status=E('p','',panel);status.setAttribute('role','status');const body=E('div','',panel);
  const tests=E('details','');tests.className='panel fbsCompactGroup';tests.id='fbsTests';$('fbsRuleGroup').after(tests);
@@ -1184,11 +1184,14 @@ function showSmallQueue(){
  if(ui.autoClient!==c){ui.autoClient=c;ui.autoStatus.textContent=''}
  if(!ui.auto.checked)smallAutoNote(c,'Автоподготовка выключена. Готовые листы сохранены.');else if(!cut)smallAutoNote(c,'Выберите цвет линий реза один раз.');else if(!ui.autoStatus.textContent)smallAutoNote(c,'Ожидаем проверку очереди…');ui.status.textContent=smallMessageClient===c?smallMessage:'';
  ui.count.textContent=groups.length+' партий · '+sum(groups,g=>g.units)+' компл. · '+sum(groups,g=>g.sheets)+' листов А4'+(smallRun?' · подготовка…':'');
- const controls=E('div','',ui.body);controls.className='fbsActions';
+ const dashboard=E('div','',ui.body);dashboard.style='display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0';
+ const primary=E('div','',ui.body);primary.style='display:grid;gap:8px;margin:12px 0';
+ const settings=E('details','',ui.body);settings.style='margin:10px 0;padding:10px;border:1px solid #485164;border-radius:12px';E('summary','Настройки и диагностика · '+dpi+' DPI',settings);
+ const controls=E('div','',settings);controls.className='fbsActions';
  const select=E('select','',controls);E('option','Выберите линии реза',select).value='';E('option','Белые линии',select).value='white';E('option','Чёрные линии',select).value='black';select.value=cut;select.disabled=!!smallRun;
  select.onchange=()=>{try{localStorage.setItem(smallCutKey(c),select.value);scheduleAutoBackup();smallSay(c,'');showSmallQueue()}catch(e){smallSay(c,e.message)}};
  const start=B(controls,'Подготовить все 10×7',()=>smallRunGroups(c,groups,cut));start.disabled=!!smallRun||!cut||!groups.length;
- const batchPrint=B(controls,'Подготовить всю партию к печати Epson',async()=>{
+ const batchPrint=B(primary,'Подготовить и отправить в Epson',async()=>{
   try{const saved=await epsonPartyRead(c);if(saved){openLibraryPrint(c,saved.items,saved.orderLines,()=>show(),true,saved);return}}catch(e){smallSay(c,'Не удалось прочитать очередь: '+e.message);return}
   const ready=epsonNewLines(c).filter(l=>l.post.status==='awaiting_packaging'&&l.left&&l.ready&&smallRule(l.r));
   if(!ready.length)return;
@@ -1207,16 +1210,24 @@ function showSmallQueue(){
   }
  }).catch(e=>{if(batchPrint.isConnected)smallSay(c,'Ошибка чтения очереди: '+e.message)});
  const sent=epsonJournal(c).filter(j=>epsonOutstanding(c,j));
- B(controls,'История Epson · '+sent.length+' ожидают проверки',()=>epsonHistoryDialog(c));
+ B(primary,'История Epson · '+sent.length+' к проверке',()=>epsonHistoryDialog(c));
  const journal=epsonJournal(c),eligible=lines.filter(l=>l.post.status==='awaiting_packaging'&&l.ready&&smallRule(l.r));
  const counts={new:0,accepted:0,uncertain:0,printed:0};for(const l of eligible)counts[epsonLineStatus(l,journal)]+=l.left?l.plan.sheets:0;
- E('p','10×7: к отправке '+counts.new+' листов · отправлено '+counts.accepted+' · требуют проверки '+counts.uncertain,ui.body);
+ const sections={};const colors={new:'#b4a5ff',accepted:'#86b5ff',uncertain:'#ffbd70',printed:'#74dba4'};
+ for(const [state,label] of [['new','К печати'],['accepted','Отправлено'],['uncertain','К проверке'],['printed','Напечатано']]){
+  const n=state==='printed'?eligible.filter(l=>epsonLineStatus(l,journal)==='printed').length:counts[state];
+  const tile=B(dashboard,'',()=>{const section=sections[state];if(section){section.open=true;section.scrollIntoView({block:'nearest',behavior:'smooth'})}});
+  tile.style='display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0;padding:12px;border:1px solid #485164;border-radius:12px;text-align:left;background:#272e3e;color:#eef0fa';
+  const number=E('strong',String(n),tile);number.style='font-size:28px;line-height:1.1;color:'+colors[state];E('span',label,tile);E('small',state==='printed'?'позиций':'листов',tile);
+ }
+ function queueCard(state,label){const section=E('details','',ui.body);sections[state]=section;section.style='margin:10px 0;padding:12px;border:1px solid #485164;border-radius:12px;background:#272e3e;color:#eef0fa';const header=E('summary',label,section);header.style='font-weight:600;line-height:1.4;color:'+colors[state];return section}
+ batchPrint.style='width:100%;min-height:48px;background:#6750c9;color:white';
  B(controls,'Почему заказ не в очереди?',()=>epsonQueueDiagnostic(c));
- E('small','Общая очередь включает также отправленные, но ещё не подтверждённые листы. Повторно они не отправляются.',ui.body);
+ E('small','Отправленные задания не печатаются повторно автоматически.',settings);
  if(smallRun)B(controls,'Остановить после текущего листа',()=>{smallRun.cancel=true;if(smallRun.automatic){try{smallAutoSet(c,false);ui.auto.checked=false;smallAutoNote(c,'Автоподготовка выключена.')}catch(e){smallAutoNote(c,e.message)}}smallSay(c,'Остановка после текущего листа…')});
- if(!groups.length)E('p',counts.accepted+counts.uncertain?'Нет новых листов для отправки. '+(counts.accepted+counts.uncertain)+' листов ожидают проверки в истории Epson.':'Нет новых готовых партий 10×7. Проверьте оригиналы и правила через диагностику.',ui.body);
- if(unconfigured.length)E('small','Без исходника или правил: '+unconfigured.length+' позиций всех форматов. Они показаны в общей очереди и не включены в расчёт 10×7.',ui.body);
- const newSection=E('details','',ui.body);newSection.open=true;E('summary','Новые заказы · '+counts.new+' листов',newSection);
+ if(!groups.length)E('small','Нет новых листов к отправке.',primary);
+ if(unconfigured.length)E('small','Без оригинала или правил: '+unconfigured.length+' позиций всех форматов.',settings);
+ const newSection=queueCard('new','Новые заказы · '+counts.new+' листов');newSection.open=groups.length>0;if(!groups.length)E('small','Нет новых заказов',newSection);
  for(const g of groups){
   const l=g.items[0],article=l.p.offer_id,row=E('div','',newSection);row.className='fbsLine';
   const content=E('div','',row);content.className='fbsProduct';thumb(content,c,article);const info=E('div','',content);
@@ -1237,12 +1248,11 @@ function showSmallQueue(){
  }
  for(const [state,label] of [['accepted','Отправленные в Epson'],['uncertain','Ошибки / неизвестный статус'],['printed','Напечатанные заказы']]){
   const entries=eligible.filter(l=>epsonLineStatus(l,journal)===state);
-  const section=E('details','',ui.body);section.open=state==='uncertain'&&entries.length>0;
-  E('summary',label+' · '+entries.length+' позиций'+(state==='printed'?'':' · '+counts[state]+' листов'),section);
+  const section=queueCard(state,label+' · '+entries.length+' позиций'+(state==='printed'?'':' · '+counts[state]+' листов'));
   if(!entries.length)E('small','Нет позиций',section);
   for(const l of entries){
    const row=E('div','',section);row.className='fbsLine';
-   E('strong',l.p.name+' · '+l.p.offer_id,row);E('small',l.post.posting_number+' · '+(state==='printed'?l.done:l.left)+' компл.',row);
+   const product=E('div','',row);product.className='fbsProduct';thumb(product,c,l.p.offer_id);const info=E('div','',product);E('strong',l.p.name+' · '+l.p.offer_id,info);E('small',l.post.posting_number+' · '+(state==='printed'?l.done:l.left)+' компл.',info);
    const matches=journal.filter(j=>j.lines.some(a=>a.key===l.key)&&(state==='printed'?j.status==='printed':j.status===state&&j.lines.some(a=>a.key===l.key&&Number(a.target)>l.done)));
    for(const j of matches){
     const block=E('div','',row);E('small',time(j.at)+' · принтер №'+j.printer+' · '+j.copies+' листов всего в задании',block);
