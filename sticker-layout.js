@@ -396,8 +396,8 @@ function addStickerServer(item,r){
  const button=document.createElement('button'),status=document.createElement('p');button.textContent='Передать на сервер Epson';button.className='primary';status.setAttribute('role','status');item.append(button,status);
  button.onclick=async()=>{
   if(busy||button.disabled||!results.includes(r))return;
-  const raw=prompt('Количество копий А4 (принтер №1, самоклейка)','1');if(raw===null||!/^\d+$/.test(raw))return;const copies=Number(raw);if(!Number.isSafeInteger(copies)||copies<1||copies>50){status.textContent='Введите от 1 до 50 копий.';return}
-  if(!confirm('Отправить '+copies+' копий на принтер №1?'))return;
+  const printer=window.epsonChoosePrinter('labels_a4');if(!printer)return;const raw=prompt('Количество копий А4 (принтер №'+printer+', самоклейка)','1');if(raw===null||!/^\d+$/.test(raw))return;const copies=Number(raw);if(!Number.isSafeInteger(copies)||copies<1||copies>50){status.textContent='Введите от 1 до 50 копий.';return}
+  if(!confirm('Отправить '+copies+' копий на принтер №'+printer+'?'))return;
   let password=localStorage.getItem('epsonWorkerLocalPassword')||prompt('Пароль администратора Worker');if(!password)return;
   button.disabled=true;let uncertain=false;
   try{
@@ -406,6 +406,7 @@ function addStickerServer(item,r){
    const form=new FormData();form.append('file',jpeg,'sheet.jpg');form.append('productKind','labels_a4');form.append('copies',String(copies));form.append('postingNumber','MANUAL '+Date.now());form.append('offerId',r.name.slice(0,150));form.append('dryRun','false');
    for(;;){
     if(!results.includes(r)||!item.isConnected)throw Error('Лист изменился');
+    await window.epsonVerifyRoute(form,'labels_a4',printer,password);if(!results.includes(r)||!item.isConnected)throw Error('Лист изменился');
     status.textContent='Отправляем '+copies+' копий…';uncertain=true;
     const response=await fetch('https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/print',{method:'POST',headers:{Authorization:'Basic '+btoa('admin:'+password)},body:form,redirect:'error'});const body=await response.text();
     if(response.status===401&&body.trim()==='Login required'){uncertain=false;if(localStorage.getItem('epsonWorkerLocalPassword')===password)localStorage.removeItem('epsonWorkerLocalPassword');password=prompt('Пароль отклонён. Введите новый пароль');if(!password)throw Error('Авторизация отменена');continue}
