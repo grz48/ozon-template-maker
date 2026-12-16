@@ -1499,7 +1499,21 @@ function showSetup(c,lines){
    working=true;refreshButtons();cloudProgress.hidden=false;cloudProgress.replaceChildren();let current=null,real=false;
    try{
     status.textContent='Группировка одинаковых листов…';
-    if(orderLines.length&&(!fresh(c)||groupSnapshot(currentLines(c).filter(l=>orderLines.some(o=>o.key===l.key)))!==snapshot))throw Error('Заказ изменился. Обновите заказы.');
+    async function verifyPending(lines){
+     if(!lines.length)return;
+     guard();
+     if(!fresh(c)){
+      status.textContent='Автоматически проверяем актуальность оставшихся заказов Ozon…';
+      for(let n=0;busy&&n<120;n++){await new Promise(ok=>setTimeout(ok,500));guard()}
+      if(!fresh(c))await sync(false);
+      guard();
+      if(!fresh(c))throw Error('Не удалось автоматически проверить Ozon. Готовые листы сохранены; нажмите «Продолжить печать Epson» позже.');
+     }
+     const latest=currentLines(c).filter(l=>lines.some(o=>o.key===l.key));
+     if(latest.some(l=>l.post.status!=='awaiting_packaging')||groupSnapshot(latest)!==groupSnapshot(lines)||lines.some(l=>epsonBlocked(c).has(l.key)))throw Error('Оставшиеся заказы изменились или уже отправлены. Проверьте историю Epson; изменённые позиции необходимо подготовить заново.');
+    }
+    const remainingLines=trackEpson?orderLines.filter(l=>pending.some(r=>r.article===l.m.article)):orderLines;
+    await verifyPending(remainingLines);
     if(orderLines.some(l=>epsonBlocked(c).has(l.key))&&!trackEpson)throw Error('Позиции уже отправлялись. Проверьте историю Epson.');
     const batches=new Map(),hashes=new WeakMap();
     for(const row of pending){
@@ -1515,11 +1529,14 @@ function showSetup(c,lines){
     cloudAttempted=true;
     const overall=E('p','',cloudProgress),bar=E('progress','',cloudProgress);bar.max=pending.length;bar.value=0;bar.style='width:100%';
     const panels={};for(const id of printers){const panel=E('div','',cloudProgress);panel.style='border:1px solid #555;border-radius:10px;padding:10px;margin:8px 0';E('strong','Принтер №'+id,panel);const info=E('p','',panel),meter=E('progress','',panel);meter.style='width:100%';const own=jobs.filter(j=>j.kind===id);meter.max=Math.max(1,own.reduce((n,j)=>n+j.batch.length,0));meter.value=0;panels[id]={info,meter};for(const j of own){j.state='Ожидает';j.label=E('small','',panel);j.label.style.display='block'}}
-    function paint(){const done=jobs.filter(j=>j.done).reduce((n,j)=>n+j.batch.length,0);bar.value=done;overall.textContent=(real?'Принято сервером':'Проверено')+' '+done+' / '+pending.length+' листов · '+Math.floor(done/pending.length*100)+'% · заданий '+jobs.filter(j=>j.done).length+'/'+jobs.length;for(const id of printers){const own=jobs.filter(j=>j.kind===id),n=own.filter(j=>j.done).reduce((a,j)=>a+j.batch.length,0),total=own.reduce((a,j)=>a+j.batch.length,0);panels[id].meter.value=n;panels[id].info.textContent=n+' / '+total+' листов · '+own.filter(j=>j.done).length+'/'+own.length+' заданий';for(const j of own)j.label.textContent=j.batch[0].article+' · '+j.batch.length+' коп. · '+j.state}}
+    function paint(){const done=jobs.filter(j=>j.done).reduce((n,j)=>n+j.batch.length,0);bar.value=done;overall.textContent=(real?'Принято сервером':'Проверено')+' '+done+' / '+pending.length+' листов текущей попытки'+(real?' · Всего принято: '+cloudAccepted.size+'/'+rows.length:'')+' · '+Math.floor(done/pending.length*100)+'% · заданий '+jobs.filter(j=>j.done).length+'/'+jobs.length;for(const id of printers){const own=jobs.filter(j=>j.kind===id),n=own.filter(j=>j.done).reduce((a,j)=>a+j.batch.length,0),total=own.reduce((a,j)=>a+j.batch.length,0);panels[id].meter.value=n;panels[id].info.textContent=n+' / '+total+' листов · '+own.filter(j=>j.done).length+'/'+own.length+' заданий';for(const j of own)j.label.textContent=j.batch[0].article+' · '+j.batch.length+' коп. · '+j.state}}
     paint();
     let batchIndex=0,askedToSavePassword=false;
     for(const entry of jobs){
-     current=entry;const {batch,kind}=entry;entry.state='Подготовка JPEG';paint();
+     current=entry;const {batch,kind}=entry;
+     const batchLines=trackEpson?orderLines.filter(l=>l.m.article===batch[0].article):orderLines;
+     await verifyPending(batchLines);
+     entry.state='Подготовка JPEG';paint();
      batchIndex++;
      const r=batch[0];
      guard();
@@ -1535,7 +1552,14 @@ function showSetup(c,lines){
      let response,raw;
      for(;;){
       guard();
-      entry.state='Проверка маршрута';paint();await epsonVerifyRoute(form,route,kind,password);guard();
+      for(let attempt=1;;attempt++){
+       entry.state='Проверка маршрута · попытка '+attempt+'/3';paint();
+       try{await epsonVerifyRoute(form,route,kind,password);break}catch(e){
+        if(attempt>=3||!(e instanceof TypeError))throw e;
+        await new Promise(ok=>setTimeout(ok,attempt*1500));guard();
+       }
+      }
+      guard();await verifyPending(batchLines);
       if(real&&trackEpson&&!saved){
        const lines=orderLines.filter(l=>l.m.article===r.article);
        if(!lines.length||lines.some(l=>!smallRule(l.r))||sum(lines,l=>l.plan.sheets)!==batch.length)throw Error('Не удалось однозначно связать листы с заказами');
