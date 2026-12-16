@@ -613,7 +613,7 @@ const epsonJournalKey=c=>'fbsEpsonJournal:v1:'+c;
 function epsonJournal(c){const raw=localStorage.getItem(epsonJournalKey(c));if(raw===null)return [];const v=JSON.parse(raw);if(!Array.isArray(v)||v.some(j=>!j||!Array.isArray(j.lines)))throw Error('История Epson повреждена. Печать остановлена до проверки данных.');return v}
 function epsonOutstanding(c,j,st=states(c)){return (j.status==='accepted'||j.status==='uncertain'||j.status==='printed')&&j.lines.some(l=>(Number(st[l.key]?.printed)||0)<l.target)}
 function epsonBlocked(c){const st=states(c),keys=new Set();for(const j of epsonJournal(c))if(epsonOutstanding(c,j,st)||j.status==='printed')for(const l of j.lines)if((Number(st[l.key]?.printed)||0)<l.target)keys.add(l.key);return keys}
-function epsonNewLines(c){const blocked=epsonBlocked(c);return currentLines(c).filter(l=>!blocked.has(l.key))}
+function epsonNewLines(c){const blocked=epsonBlocked(c);return currentLines(c).filter(l=>l.left>0&&!blocked.has(l.key))}
 const epsonImageKey=(c,id)=>JSON.stringify(['epson-history',c,id]);
 function epsonWrite(c,list){localStorage.setItem(epsonJournalKey(c),JSON.stringify(list));try{scheduleAutoBackup()}catch{}}
 function epsonUpdate(c,id,patch){const list=epsonJournal(c),j=list.find(x=>x.id===id);if(!j)throw Error('Запись Epson не найдена');Object.assign(j,patch);epsonWrite(c,list)}
@@ -1179,6 +1179,8 @@ function showSmallQueue(){
   batchPrint.disabled=!!smallRun||(!saved&&(!cut||!groups.length));
   if(saved){
    batchPrint.textContent='Продолжить сохранённую партию Epson · '+saved.rows.length+' листов';
+   const oldKeys=new Set(saved.orderLines.map(l=>l.key));const newLines=epsonNewLines(c).filter(l=>!oldKeys.has(l.key)&&l.ready&&smallRule(l.r));
+   if(newLines.length)E('p','Новые заказы вне сохранённой партии: '+newLines.length+' позиций · '+sum(newLines,l=>l.plan.sheets)+' листов. Для печати используйте «Открыть готовый лист» у нового заказа ниже.',controls);
    B(controls,'Удалить сохранённую партию',async()=>{if(libraryPrintDialog||c!==viewClient||!confirm('Удалить готовые листы партии? Отправленные задания останутся в истории Epson.'))return;try{await smallCacheWrite(epsonPartyKey(c),{active:false});showSmallQueue()}catch(e){smallSay(c,e.message)}});
   }
  }).catch(e=>{if(batchPrint.isConnected)smallSay(c,'Ошибка чтения очереди: '+e.message)});
@@ -1191,7 +1193,7 @@ function showSmallQueue(){
  for(const g of groups){
   const l=g.items[0],article=l.p.offer_id,row=E('div','',ui.body);row.className='fbsLine';
   const content=E('div','',row);content.className='fbsProduct';thumb(content,c,article);const info=E('div','',content);
-  E('strong',l.p.name,info);E('small','Артикул '+article+' · '+g.units+' компл. · '+g.pieces+' наклеек',info);E('strong',g.sheets+' копий А4',info);
+  E('strong',l.p.name,info);E('small','К печати: '+g.units+' новых/оставшихся комплектов · '+g.pieces+' наклеек · артикул '+article,info);E('strong',g.sheets+' копий А4',info);
   const tag=E('small',cut?'Проверяем сохранённый лист…':'Выберите линии реза',info);
   const actions=E('div','',row);actions.className='fbsActions';
   const prepare=B(actions,'Подготовить лист',()=>smallRunGroups(c,[g],cut));prepare.disabled=!!smallRun||!cut;
@@ -1526,8 +1528,27 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},trackEpson=false
   async function cloudPrint(){
    if(!live()||!complete||working)return;
    reconcileParty();
+   if(cloudUncertain.size){
+    const affected=rows.filter(r=>cloudUncertain.has(r.id));
+    const links=epsonJournal(c).filter(j=>j.status==='uncertain'&&affected.some(r=>r.article===j.article)&&j.lines.some(a=>orderLines.some(l=>l.key===a.key&&a.target>=l.done+l.left)));
+    const decision=await new Promise(resolve=>{
+     const dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog';
+     E('h3','Не подтверждена отправка Epson',dlg);
+     E('p',affected.length+' листов требуют проверки. Ошибка сети не означает, что принтер не получил задание.',dlg);
+     for(const j of links)E('p',j.article+' · '+j.copies+' листов · принтер №'+j.printer+' · '+time(j.at),dlg);
+     const link=E('a','Открыть панель Epson',dlg);link.href='https://ozon-epson-print.purgenpurga.workers.dev/panel';link.target='_blank';link.rel='noopener noreferrer';
+     let answer='cancel';B(dlg,'Продолжить только новые листы',()=>{answer='skip';dlg.close()});
+     B(dlg,'Не принято Epson — повторить',()=>{if(confirm('Вы проверили сервер и принтер: ни одно из неопределённых заданий не принято и не будет напечатано?')){answer='retry';dlg.close()}});
+     B(dlg,'Отмена',()=>dlg.close());dlg.addEventListener('close',()=>{dlg.remove();resolve(answer)},{once:true});dlg.showModal();
+    });
+    if(!live()||decision==='cancel')return;
+    if(decision==='retry'){
+     if(trackEpson&&(!links.length||affected.some(r=>!links.some(j=>j.article===r.article)))){status.textContent='Не удалось однозначно связать неопределённые листы с журналом. Проверьте историю Epson.';return}
+     try{for(const j of links)epsonUpdate(c,j.id,{status:'released'});cloudUncertain.clear();reconcileParty()}catch(e){status.textContent=e.message;return}
+    }
+   }
    const pending=rows.filter(r=>!cloudAccepted.has(r.id)&&!cloudUncertain.has(r.id));
-   if(!pending.length){status.textContent='Нет новых листов. Проверьте историю Epson перед повторной печатью.';return}
+   if(!pending.length){status.textContent=cloudUncertain.size?'Остались задания с неизвестным статусом. Нажмите продолжить для проверки или повторной отправки.':'Все листы уже приняты Epson.';if(!cloudUncertain.size)await finishParty();return}
    const types=[...new Set(items.map(epsonItemKind))];if(types.length>1){status.textContent='Разные типы товаров: отправьте их отдельными партиями.';return}
    const route=types[0]||({'1':'labels_a4','2':'poster_a4','3':'poster_a3'}[prompt('Тип бумаги: 1 — А4 самоклейка, 2 — А4 постеры, 3 — А3 постеры','1')]);if(!route)return;
    if(pending.some(r=>String(r.sheet).toUpperCase()!==(route==='poster_a3'?'A3':'A4'))){status.textContent='Формат партии не совпадает с принтером.';return}
