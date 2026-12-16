@@ -1165,13 +1165,22 @@ function showSmallQueue(){
  const select=E('select','',controls);E('option','Выберите линии реза',select).value='';E('option','Белые линии',select).value='white';E('option','Чёрные линии',select).value='black';select.value=cut;select.disabled=!!smallRun;
  select.onchange=()=>{try{localStorage.setItem(smallCutKey(c),select.value);scheduleAutoBackup();smallSay(c,'');showSmallQueue()}catch(e){smallSay(c,e.message)}};
  const start=B(controls,'Подготовить все 10×7',()=>smallRunGroups(c,groups,cut));start.disabled=!!smallRun||!cut||!groups.length;
- const batchPrint=B(controls,'Подготовить всю партию к печати Epson',()=>{
+ const batchPrint=B(controls,'Подготовить всю партию к печати Epson',async()=>{
+  try{const saved=await epsonPartyRead(c);if(saved){openLibraryPrint(c,saved.items,saved.orderLines,()=>show(),true,saved);return}}catch(e){smallSay(c,'Не удалось прочитать очередь: '+e.message);return}
   const ready=epsonNewLines(c).filter(l=>l.post.status==='awaiting_packaging'&&l.left&&l.ready&&smallRule(l.r));
   if(!ready.length)return;
   const grouped=new Map();
   for(const l of ready){const k=l.m.article;if(!grouped.has(k))grouped.set(k,{m:l.m,r:l.r,q:0});grouped.get(k).q+=l.left}
   openLibraryPrint(c,[...grouped.values()],ready,()=>show(),true);
- });batchPrint.disabled=!!smallRun||!cut||!groups.length;
+ });batchPrint.disabled=true;
+ if(c)epsonPartyRead(c).then(saved=>{
+  if(!batchPrint.isConnected||c!==viewClient)return;
+  batchPrint.disabled=!!smallRun||(!saved&&(!cut||!groups.length));
+  if(saved){
+   batchPrint.textContent='Продолжить сохранённую партию Epson · '+saved.rows.length+' листов';
+   B(controls,'Удалить сохранённую партию',async()=>{if(libraryPrintDialog||c!==viewClient||!confirm('Удалить готовые листы партии? Отправленные задания останутся в истории Epson.'))return;try{await smallCacheWrite(epsonPartyKey(c),{active:false});showSmallQueue()}catch(e){smallSay(c,e.message)}});
+  }
+ }).catch(e=>{if(batchPrint.isConnected)smallSay(c,'Ошибка чтения очереди: '+e.message)});
  const sent=epsonJournal(c).filter(j=>epsonOutstanding(c,j));
  B(controls,'История Epson · '+sent.length+' ожидают проверки',()=>epsonHistoryDialog(c));
  E('small','В очереди только новые позиции. Отправленные листы — в истории Epson. Подтвердите физическую печать там.',ui.body);
@@ -1436,11 +1445,13 @@ function showSetup(c,lines){
   d.addEventListener('close',()=>d.remove(),{once:true});d.showModal();
  }
  let libraryPrintDialog=null;
- function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},trackEpson=false){
+ const epsonPartyKey=c=>JSON.stringify(['epson-pending-party',c]);
+async function epsonPartyRead(c){const v=await smallCacheRead(epsonPartyKey(c));return v?.active?v:null}
+function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},trackEpson=false,restored=null){
   if(libraryPrintDialog||c!==ptClient()||window.backupRestoring)return;
   if(!items.length||items.some(x=>!x.m||!validRule(x.r)||!Number.isSafeInteger(x.q)||x.q<1)){alert('Нет оригинала или не настроено правило печати. Проверьте раздел «Заказы».');return}
-  if(orderLines.length&&!fresh(c)){alert('Сначала обновите заказы из Ozon в базе оригиналов.');return}
-  if(orderLines.some(l=>epsonBlocked(c).has(l.key))){alert('Эти позиции уже отправлялись в Epson. Проверьте историю печати.');return}
+  if(!restored&&orderLines.length&&!fresh(c)){alert('Сначала обновите заказы из Ozon в базе оригиналов.');return}
+  if(!restored&&orderLines.some(l=>epsonBlocked(c).has(l.key))){alert('Эти позиции уже отправлялись в Epson. Проверьте историю печати.');return}
   const snapshot=orderLines.length?groupSnapshot(orderLines):'';
   const d=E('dialog','',document.body);d.className='fbsLibraryDialog';libraryPrintDialog=d;
   const h=E('div','',d);h.className='fbsBulkHead';E('h3','Печать из базы оригиналов',h);B(h,'Закрыть ×',()=>{if(!working||confirm('Остановить подготовку или закрыть задание?'))d.close()});
@@ -1448,10 +1459,10 @@ function showSetup(c,lines){
   E('p',title,d);
   const qty=E('input','',d);qty.type='number';qty.min='1';qty.max='10000';qty.step='1';qty.value=String(items[0].q);qty.setAttribute('aria-label','Количество комплектов');qty.hidden=!!orderLines.length||items.length!==1;
   if(!qty.hidden)E('small','Количество комплектов / товаров',d);
-  const dpi=smallDpi();E('small','Разрешение FBS: '+dpi+' DPI. Настраивается в разделе «Заказы».',d);
+  const dpi=restored?.dpi||smallDpi();E('small','Разрешение FBS: '+dpi+' DPI. Настраивается в разделе «Заказы».',d);
   const cut=E('select','',d);cut.setAttribute('aria-label','Линии реза 10×7');
   for(const [v,t] of [['','Выберите линии реза 10×7'],['white','Белые линии реза'],['black','Чёрные линии реза']])E('option',t,cut).value=v;
-  cut.value=smallCut(c);cut.hidden=!items.some(x=>smallRule(x.r));
+  cut.value=restored?.cut||smallCut(c);cut.hidden=!items.some(x=>smallRule(x.r));
   const plan=E('p','',d),status=E('p','',d);status.setAttribute('role','status');
   const controls=E('div','',d);controls.className='fbsActions';
   let working=false,closed=false,complete=false,job=null,rows=[],bytes=0,shared=new Set(),downloaded=new Set();
@@ -1466,7 +1477,29 @@ function showSetup(c,lines){
   allShare.hidden=allDownload.hidden=mark.hidden=true;
 
   const cloud=B(controls,'Облачная печать Epson',cloudPrint);cloud.hidden=true;
-  const cloudAccepted=new Set(),cloudUncertain=new Set();let cloudAttempted=false;
+  const cloudAccepted=new Set(),cloudUncertain=new Set();let cloudAttempted=!!restored,partyId=restored?.id||crypto.randomUUID();
+  function reconcileParty(){
+   if(!trackEpson)return;
+   cloudAccepted.clear();cloudUncertain.clear();
+   const journal=epsonJournal(c),st=states(c);
+   for(const row of rows){
+    const lines=orderLines.filter(l=>l.m.article===row.article);
+    if(lines.length&&lines.every(l=>(Number(st[l.key]?.printed)||0)>=l.done+l.left)){cloudAccepted.add(row.id);continue}
+    const matches=journal.filter(j=>j.article===row.article&&j.status!=='released'&&j.lines.some(a=>lines.some(l=>l.key===a.key&&a.target>=l.done+l.left)));
+    if(matches.some(j=>j.status==='uncertain'))cloudUncertain.add(row.id);
+    else if(matches.length&&lines.every(l=>matches.some(j=>j.lines.some(a=>a.key===l.key&&a.target>=l.done+l.left))))cloudAccepted.add(row.id);
+    else if(matches.length)cloudUncertain.add(row.id);
+   }
+  }
+  async function saveParty(){
+   if(!trackEpson)return;
+   await smallCacheWrite(epsonPartyKey(c),{active:true,id:partyId,items,orderLines,dpi,cut:cut.value,job,rows:rows.map(({id,name,blob,sheet,article})=>({id,name,blob,sheet,article})),at:Date.now()});
+  }
+  async function finishParty(){
+   if(!trackEpson)return;
+   reconcileParty();
+   if(rows.length&&cloudAccepted.size===rows.length)await smallCacheWrite(epsonPartyKey(c),{active:false});
+  }
   const cloudProgress=E('div','',d);cloudProgress.hidden=true;cloudProgress.setAttribute('aria-live','polite');
   function chooseCloud(batches,route){
    return new Promise(resolve=>{
@@ -1491,6 +1524,7 @@ function showSetup(c,lines){
   }
   async function cloudPrint(){
    if(!live()||!complete||working)return;
+   reconcileParty();
    const pending=rows.filter(r=>!cloudAccepted.has(r.id)&&!cloudUncertain.has(r.id));
    if(!pending.length){status.textContent='Нет новых листов. Проверьте историю Epson перед повторной печатью.';return}
    const types=[...new Set(items.map(epsonItemKind))];if(types.length>1){status.textContent='Разные типы товаров: отправьте их отдельными партиями.';return}
@@ -1582,6 +1616,7 @@ function showSetup(c,lines){
      if(real)for(const row of batch){cloudUncertain.delete(row.id);cloudAccepted.add(row.id)}
      entry.done=true;entry.state=real?'Принято Epson':'Тест пройден';paint();current=null;
     }
+    if(real)await finishParty();
     status.textContent=real?'Epson принял '+cloudAccepted.size+' листов. Физическую печать подтвердите отдельно в истории Epson.':'Тест пройден: '+pending.length+' листов, принтеры № '+printers.join(', ')+'. Печать не запускалась.';
    }catch(e){if(current?.label){current.label.textContent=current.batch[0].article+' · '+(current.batch.some(r=>cloudUncertain.has(r.id))?'Статус неизвестен':'Остановлено')+' · '+e.message}status.textContent='Остановка: '+e.message+(cloudUncertain.size?' · Есть лист с неопределённым статусом. Проверьте историю Epson перед повтором.':'')}
    finally{working=false;if(live())refreshButtons();if(trackEpson&&c===viewClient)showSmallQueue()}
@@ -1596,10 +1631,10 @@ function showSetup(c,lines){
   function persist(){if(!job)return;job.shared=shared.size;job.downloaded=downloaded.size;try{librarySaveHistory(c,job)}catch(e){status.textContent+=' · История не сохранена: '+e.message}}
   function refreshButtons(){
    const unavailable=working||!complete||!live();
-   allShare.hidden=allDownload.hidden=!complete||rows.length<2;allShare.disabled=unavailable||rows.length>10||bytes>50*1024*1024||!navigator.share||!navigator.canShare;allDownload.disabled=unavailable;
-   mark.hidden=!complete;mark.disabled=unavailable||!!job?.printed;
+   allShare.hidden=allDownload.hidden=!complete||rows.length<2||trackEpson;allShare.disabled=unavailable||rows.length>10||bytes>50*1024*1024||!navigator.share||!navigator.canShare;allDownload.disabled=unavailable;
+   mark.hidden=!complete||trackEpson;mark.disabled=unavailable||!!job?.printed;
    cloud.hidden=!complete;cloud.disabled=unavailable||!!job?.printed;cloud.textContent=cloudAttempted?'Продолжить печать Epson':'Облачная печать Epson';
-   for(const r of rows){r.shareBtn.disabled=unavailable;r.downloadBtn.disabled=unavailable}
+   for(const r of rows){r.shareBtn.disabled=unavailable||trackEpson;r.downloadBtn.disabled=unavailable||trackEpson}
   }
   function clear(){for(const r of rows)URL.revokeObjectURL(r.url);rows=[];bytes=0;output.replaceChildren()}
   d.addEventListener('close',()=>{closed=true;clear();libraryPrintDialog=null;d.remove()},{once:true});
@@ -1611,6 +1646,7 @@ function showSetup(c,lines){
    if(recent&&!confirm('Похожее задание уже отмечалось напечатанным за последние сутки. Подготовить повторно?'))return;
    working=true;qty.disabled=cut.disabled=true;generate.disabled=true;clear();shared.clear();downloaded.clear();job=null;
    try{
+    if(trackEpson&&await epsonPartyRead(c))throw Error('Сначала завершите сохранённую партию Epson.');
     guard();if(typeof window.stickerRenderFbs!=='function')throw Error('Механизм раскладки не загрузился');
     let index=0;
     for(let n=0;n<v.a.length;n++){
@@ -1639,8 +1675,8 @@ function showSetup(c,lines){
      }else await window.stickerRenderFbs(original.source,x.r,p.pieces,add,{dpi,progress});
     }
     guard();if(rows.length!==v.total)throw Error('Количество сформированных листов не совпало с расчётом');
-    job={id:Date.now()+'-'+Math.random().toString(36).slice(2),at:Date.now(),title,articles:v.a.map(x=>({article:x.m.article,quantity:x.q})),sheets:rows.length,dpi,printed:false,shared:0,downloaded:0};complete=true;
-    status.textContent='Готово: '+rows.length+' листов · '+librarySize(bytes)+'. Выберите Epson через «Передать лист». PNG не записаны в базу.'+(rows.length>10||bytes>50*1024*1024?' Для всей партии используйте скачивание или передачу по одному.':'');persist();
+    job={id:Date.now()+'-'+Math.random().toString(36).slice(2),at:Date.now(),title,articles:v.a.map(x=>({article:x.m.article,quantity:x.q})),sheets:rows.length,dpi,printed:false,shared:0,downloaded:0};await saveParty();guard();complete=true;
+    status.textContent='Готово: '+rows.length+' листов · '+librarySize(bytes)+(trackEpson?'. Партия сохранена на устройстве.':'. Выберите Epson через «Передать лист». PNG не записаны в базу.')+(rows.length>10||bytes>50*1024*1024?' Для всей партии используйте скачивание или передачу по одному.':'');persist();
    }catch(e){if(live()){clear();status.textContent='Не удалось подготовить задание: '+e.message;qty.disabled=cut.disabled=false}}
    finally{working=false;if(live()){showPlan();refreshButtons()}}
   }
@@ -1683,7 +1719,18 @@ function showSetup(c,lines){
    }catch(e){if(live())status.textContent='Не удалось подтвердить: '+e.message}
    finally{working=false;if(live())refreshButtons()}
   }
-  d.showModal();showPlan();refreshButtons();
+  d.showModal();
+  if(restored){
+   job=restored.job;complete=true;qty.disabled=cut.disabled=true;
+   for(const saved of restored.rows){
+    const row={...saved,url:URL.createObjectURL(saved.blob)};rows.push(row);
+    const box=E('div','',output);box.className='fbsLine';E('p',row.article+' · Лист '+row.id,box);
+    const im=E('img','',box);im.src=row.url;im.loading='lazy';im.style='width:100%;max-height:420px;object-fit:contain;background:white';
+    row.shareBtn=B(box,'Передать лист',()=>{});row.shareBtn.hidden=true;row.downloadBtn=B(box,'Скачать PNG',()=>{});row.downloadBtn.hidden=true;
+   }
+   reconcileParty();status.textContent='Восстановлено: '+rows.length+' листов · принято '+cloudAccepted.size+' · требуют проверки '+cloudUncertain.size+' · осталось '+(rows.length-cloudAccepted.size-cloudUncertain.size);
+  }
+  showPlan();refreshButtons();
  }
 
 let originalLibraryDialog=null,libraryWriting=false;
