@@ -1900,6 +1900,24 @@ function openOriginalLibrary(){
  const backupInfo=E('small','Резервная копия: не проверена',top),count=E('small','',top);
  const storageInfo=E('small','Проверяем лимит хранилища…',top);
  const extra=E('div','',top);extra.className='fbsLibraryFilters';
+ const audit=B(extra,'Анализ базы',async()=>{
+  audit.disabled=true;const report=E('p','Анализ всех магазинов…',top);report.style.whiteSpace='pre-wrap';report.setAttribute('role','status');
+  try{
+   const db=await openDb();const keys=await new Promise((ok,no)=>{const t=db.transaction('meta'),r=t.objectStore('meta').getAllKeys();r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+   const unique=new Map();let total=0,bytes=0,saved=0,missing=0,bad=0;
+   for(const k of keys){
+    if(!live())return;
+    const m=await dbRead('meta',k),b=await dbRead('images',k);total++;
+    if(!b?.size){missing++;continue}
+    const h=await originalHash(b);bytes+=b.size;
+    if(m?.sha256&&m.sha256!==h)bad++;
+    const id=h+':'+b.size+':'+b.type;
+    if(unique.has(id))saved+=b.size;else unique.set(id,b.size);
+    report.textContent='Проверено '+total+' / '+keys.length;
+   }
+   report.textContent=['Все магазины · диагностика без изменений','Привязок: '+keys.length,'Файлов: '+(total-missing),'Уникальных: '+unique.size,'Повторов: '+(total-missing-unique.size),'Объём: '+librarySize(bytes),'Потенциальная экономия: '+librarySize(saved),'Отсутствуют: '+missing,'Несовпадение контрольной суммы: '+bad,'История версий и кэш печати не учитываются.'].join('\n');
+  }catch(e){report.textContent='Ошибка анализа: '+e.message}finally{audit.disabled=false}
+ });
  B(extra,'История печати',()=>libraryPrintHistoryDialog(c));
  const refreshOrders=B(extra,'Обновить заказы',async()=>{refreshOrders.disabled=true;try{await sync(true);if(live())await load()}finally{refreshOrders.disabled=false}});
  async function updateStorage(){try{const e=await navigator.storage?.estimate?.();if(!live())return;if(!e||!e.quota){storageInfo.textContent='Лимит браузера недоступен';return}const usage=e.usage||0,percent=Math.round(100*usage/e.quota);storageInfo.textContent='Хранилище сайта: '+librarySize(usage)+' / '+librarySize(e.quota)+' · '+percent+'%'+(percent>=80?' · Внимание: мало места, проверьте резервную копию.':'')+' (оценка браузера)'}catch{if(live())storageInfo.textContent='Не удалось оценить хранилище'}}
