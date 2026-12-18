@@ -349,6 +349,28 @@ window.stickerDownloadAll=async()=>{
  finally{stickerSaving(false)}
 };
 
+// Deterministic A4 grid from category dimensions. Never resize labels to make them fit.
+function fbsGrid(r,cut='black'){
+ const w=Number(r.width)*10,h=Number(r.height)*10,cap=Number(r.perSheet);
+ if(r.sheet!=='A4'||!Number.isFinite(w)||!Number.isFinite(h)||w<=0||h<=0||!Number.isSafeInteger(cap)||cap<2||cap>500)return null;
+ // Preserve the established 70x100 mm production layout exactly.
+ if(Math.abs(w-70)<.01&&Math.abs(h-100)<.01&&cap===8){
+  return {w:100,h:70,rows:4,cols:2,spacing:0,border:5,borderX:5,borderY:5,line:cut,thickness:cut==='white'?.05:.04,rotate:90};
+ }
+ let choices=[];
+ for(const rotate of [0,90]){
+  const iw=rotate?h:w,ih=rotate?w:h;
+  for(let cols=1;cols<=Math.min(cap,Math.floor(205/iw+1e-8));cols++){
+   const rows=Math.ceil(cap/cols),tw=cols*iw,th=rows*ih;
+   if(th>292+1e-8)continue;
+   choices.push({w:iw,h:ih,rows,cols,spacing:0,border:0,borderX:(210-tw)/2,borderY:(297-th)/2,custom:true,line:cut,thickness:cut==='white'?.05:.04,rotate});
+  }
+ }
+ choices.sort((a,b)=>a.rows*a.cols-b.rows*b.cols||Math.min(b.borderX,b.borderY)-Math.min(a.borderX,a.borderY)||a.rotate-b.rotate||a.cols-b.cols);
+ return choices[0]||null;
+}
+window.stickerFbsGrid=fbsGrid;
+
 // FBS uses the same rendering primitives without changing the layout tab.
 window.stickerRenderFbs=async function(file,r,count,onPage,options={}){
  const report=typeof options.progress==='function'?options.progress:()=>{};
@@ -365,14 +387,20 @@ window.stickerRenderFbs=async function(file,r,count,onPage,options={}){
  }else{
   if(r.sheet!=='A4')throw Error('Для многоместной раскладки поддерживается А4');
   const matches=modes.map((m,i)=>({m,i})).filter(({m})=>Math.abs(m[9]?m[2]-w:m[1]-w)<.01&&Math.abs(m[9]?m[1]-h:m[2]-h)<.01&&m[3]*m[4]===cap&&m[7]!=='second');
-  if(!matches.length)throw Error('Нет подходящего режима раскладки. Проверьте размеры и количество на листе.');
-  const chosen=fixed?matches.find(v=>v.i<ORIGINAL_MODE_COUNT&&v.m[7]===options.cut&&v.m[9]===90):matches.find(v=>v.i===Number($('stickerFormat').value))||matches[0];
-   if(!chosen)throw Error('Стандартный режим FBS не найден');
+  if(fixed){
+   c=fbsGrid(r,options.cut);
+   if(!c)throw Error('Заданные размеры и количество не помещаются на А4 с полями 2,5 мм.');
+  }else if(!matches.length){
+   c=fbsGrid(r,'black');
+   if(!c)throw Error('Нет подходящей раскладки А4. Проверьте размеры и количество на листе.');
+  }else{
+   const chosen=matches.find(v=>v.i===Number($('stickerFormat').value))||matches[0];
    const {m,i}=chosen;
-  const [title,iw,ih,rows,cols,min,spacing,line,thickness,rotate]=m;
-  const tw=cols*iw+(cols-1)*spacing,th=rows*ih+(rows-1)*spacing,border=Math.max(min,Math.min((210-tw)/2,(297-th)/2));
-  const custom=i>=ORIGINAL_MODE_COUNT,override=fixed?undefined:cutOverrides[i];
-  c={w:iw,h:ih,rows,cols,spacing,border,borderX:custom?(210-tw)/2:border,borderY:custom?(297-th)/2:border,custom,line:override?.line??line,thickness:override?.thickness??thickness,rotate};
+   const [title,iw,ih,rows,cols,min,spacing,line,thickness,rotate]=m;
+   const tw=cols*iw+(cols-1)*spacing,th=rows*ih+(rows-1)*spacing,border=Math.max(min,Math.min((210-tw)/2,(297-th)/2));
+   const custom=i>=ORIGINAL_MODE_COUNT,override=cutOverrides[i];
+   c={w:iw,h:ih,rows,cols,spacing,border,borderX:custom?(210-tw)/2:border,borderY:custom?(297-th)/2:border,custom,line:override?.line??line,thickness:override?.thickness??thickness,rotate};
+  }
  }
  c.dpi=dpi;
  report('Декодируем оригинал…');
