@@ -2026,12 +2026,25 @@ function openOriginalLibrary(){
    if(await folder.requestPermission({mode:'read'})!=='granted')throw Error('Нет доступа к папке');
    const result=await libraryReadManifest(folder);
    if(!live()||folder!==backupFolder)return;
-   manifest=result.entries;manifestFolder=folder;const n=entries.filter(m=>libraryBackupState(m,manifest)==='Есть в реестре копии').length;
+   manifest=result.entries;manifestFolder=folder;
+   const verified=new Map(),dir=await folder.getDirectoryHandle(backupImageDir);
+   for(const m of entries){
+    const entry=manifest.get(m.key);if(!entry)continue;
+    const blob=await dbRead('images',m.key);if(!blob)continue;
+    try{
+     const hash=await originalHash(blob);
+     if(hash!==entry.sha256||blob.size!==entry.size)continue;
+     await unpackBackup(await backupFile(dir,entry.file),entry);
+     verified.set(m.key,{...entry,sha256:m.sha256,size:m.size});
+    }catch(e){continue}
+   }
+   if(!live()||folder!==backupFolder)return;
+   manifest=verified;const n=verified.size;
    const differences=entries.filter(m=>libraryBackupState(m,manifest)!=='Есть в реестре копии');
    mismatchRows.replaceChildren();mismatch.hidden=!differences.length;mismatchTitle.textContent='Несовпадения: '+differences.length;
-   for(const m of differences){const row=E('div','',mismatchRows);row.className='fbsLine';E('strong',m.article+' · '+(m.name||m.filename),row);E('small',libraryBackupState(m,manifest),row);}
+   for(const m of differences){const row=E('div','',mismatchRows);row.className='fbsLine';E('strong',m.article+' · '+(m.name||m.filename),row);E('small',result.entries.has(m.key)?'Файл копии не подтверждён: содержимое отличается, отсутствует или повреждено':'Нет записи в реестре',row);}
    mismatch.open=!!differences.length;
-   backupInfo.textContent='Реестр копии от '+time(result.date)+' · совпадает '+n+' из '+entries.length+'. Файл можно проверить в карточке оригинала.';render(false);
+   backupInfo.textContent='Реестр копии от '+time(result.date)+' · совпадает '+n+' из '+entries.length+'. Проверены содержимое локальных файлов и файлы копии.';render(false);
   }catch(e){if(live()){manifest=null;manifestFolder=null;backupInfo.textContent=e.message;render(false)}}finally{backupBusyLocal=false;check.disabled=false}
  }
  search.oninput=()=>render(true);cat.onchange=order.onchange=()=>render(true);search.onkeydown=e=>{if(e.key==='Escape'&&search.value){e.preventDefault();e.stopPropagation();search.value='';render(true)}};
