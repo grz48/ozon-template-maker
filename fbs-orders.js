@@ -1679,7 +1679,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},trackEpson=false
     let password=epsonSavedPassword()||prompt('Пароль администратора Cloudflare Worker');if(!password)return;
     cloudAttempted=true;
     const overall=E('p','',cloudProgress),bar=E('progress','',cloudProgress);bar.max=pending.length;bar.value=0;bar.style='width:100%';
-    const panels={};for(const id of printers){const panel=E('div','',cloudProgress);panel.style='border:1px solid #555;border-radius:10px;padding:10px;margin:8px 0';E('strong','Принтер №'+id,panel);const info=E('p','',panel),meter=E('progress','',panel);meter.style='width:100%';const own=jobs.filter(j=>j.kind===id);meter.max=Math.max(1,own.reduce((n,j)=>n+j.batch.length,0));meter.value=0;panels[id]={info,meter};for(const j of own){j.state='Ожидает';j.label=E('small','',panel);j.label.style.display='block'}}
+    const panels={};for(const id of printers){const panel=E('div','',cloudProgress);panel.style='border:1px solid #555;border-radius:10px;padding:10px;margin:8px 0';E('strong','Принтер №'+id,panel);const info=E('p','',panel),meter=E('progress','',panel);meter.style='width:100%';const own=jobs.filter(j=>j.kind===id);meter.max=Math.max(1,own.reduce((n,j)=>n+j.batch.length,0));meter.value=0;panels[id]={info,meter};for(const j of own){j.state='Ожидает';j.label=E('small','',panel);j.label.style.display='block';j.uploadMeter=E('progress','',panel);j.uploadMeter.max=100;j.uploadMeter.value=0;j.uploadMeter.style='width:100%;height:8px';j.uploadInfo=E('small','Ожидает загрузки',panel);j.uploadInfo.style='display:block;margin-bottom:10px'}}
     function paint(){const done=jobs.filter(j=>j.done).reduce((n,j)=>n+j.batch.length,0);bar.value=done;overall.textContent=(real?'Принято сервером':'Проверено')+' '+done+' / '+pending.length+' листов текущей попытки'+(real?' · Всего принято: '+cloudAccepted.size+'/'+rows.length:'')+' · '+Math.floor(done/pending.length*100)+'% · заданий '+jobs.filter(j=>j.done).length+'/'+jobs.length;for(const id of printers){const own=jobs.filter(j=>j.kind===id),n=own.filter(j=>j.done).reduce((a,j)=>a+j.batch.length,0),total=own.reduce((a,j)=>a+j.batch.length,0);panels[id].meter.value=n;panels[id].info.textContent=n+' / '+total+' листов · '+own.filter(j=>j.done).length+'/'+own.length+' заданий';for(const j of own)j.label.textContent=j.batch[0].article+' · '+j.batch.length+' коп. · '+j.state}}
     paint();
     const failures=[];let authRejected=false,encodeTail=Promise.resolve();
@@ -1735,7 +1735,20 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},trackEpson=false
        if(real)for(const row of batch)cloudUncertain.add(row.id);
        entry.state='Отправка '+librarySize(jpeg.size);paint();
        started=true;
-       const response=await fetch('https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/print',{method:'POST',headers:{Authorization:'Basic '+btoa('admin:'+password)},body:form,redirect:'error',signal:AbortSignal.timeout(120000)});
+       const response=await new Promise((resolve,reject)=>{
+        const xhr=new XMLHttpRequest(),start=performance.now();let last=start,lastBytes=0,speed=0,uploaded=false;
+        const fmt=n=>n>=1048576?(n/1048576).toFixed(2)+' МБ':(n/1024).toFixed(1)+' КБ';
+        const elapsed=()=>Math.floor((performance.now()-start)/1000)+' с';
+        const timer=setInterval(()=>{if(uploaded)entry.uploadInfo.textContent='Файл передан браузером · ожидание ответа сервера · '+elapsed();else if(performance.now()-last>2000)entry.uploadInfo.textContent=fmt(lastBytes)+' · ожидание сети · '+elapsed()},1000);
+        const finish=()=>clearInterval(timer);
+        xhr.open('POST','https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/print');
+        xhr.timeout=120000;xhr.setRequestHeader('Authorization','Basic '+btoa('admin:'+password));
+        xhr.upload.onprogress=e=>{const now=performance.now(),dt=(now-last)/1000;if(dt>=.25){speed=(e.loaded-lastBytes)/dt;last=now;lastBytes=e.loaded}const pct=e.lengthComputable?Math.min(100,Math.floor(e.loaded/e.total*100)):null;if(pct===null)entry.uploadMeter.removeAttribute('value');else entry.uploadMeter.value=pct;entry.uploadInfo.textContent=(pct===null?'':pct+'% · ')+fmt(e.loaded)+(e.lengthComputable?' / '+fmt(e.total):'')+' · '+fmt(speed)+'/с · '+elapsed()};
+        xhr.upload.onload=()=>{uploaded=true;entry.uploadMeter.value=100;entry.state='Ожидаем подтверждение Epson';entry.uploadInfo.textContent='Загрузка завершена · ожидание ответа сервера';paint()};
+        xhr.onload=()=>{finish();resolve({ok:xhr.status>=200&&xhr.status<300,status:xhr.status,text:async()=>xhr.responseText})};
+        xhr.onerror=xhr.ontimeout=xhr.onabort=()=>{finish();entry.uploadInfo.textContent='Связь прервана · требуется проверка задания';reject(Error('Ответ сервера не получен'))};
+        try{xhr.send(form)}catch(e){finish();reject(e)}
+       });
        const raw=await response.text();
        if(response.status===401&&raw.trim()==='Login required'){
         rejectAuth();
@@ -1748,7 +1761,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},trackEpson=false
        if(!response.ok||data.status!==(real?'submitted':'preview')||String(data.printer)!==String(kind)||(real&&!data.jobId))throw Error([data.stage,data.error,data.message,data.code,data.status,'HTTP Worker '+response.status].filter(Boolean).join(' · ')+' · Назначение/приём должны быть подтверждены сервером');
        if(saved)epsonUpdate(c,saved.id,{status:'accepted',acceptedAt:Date.now(),jobId:data.jobId});
        if(real)for(const row of batch){cloudUncertain.delete(row.id);cloudAccepted.add(row.id)}
-       entry.done=true;entry.state=real?'Принято Epson':'Тест пройден';paint();
+       entry.done=true;entry.state=real?'Принято Epson':'Тест пройден';entry.uploadMeter.value=100;entry.uploadInfo.textContent=real?'Сервер подтвердил приём · ID '+data.jobId:'Проверка завершена';paint();
       }catch(e){
        if(saved&&!started){try{epsonUpdate(c,saved.id,{status:'released'})}catch(_){for(const row of batch)cloudUncertain.add(row.id)}}
        const msg=e?.message||String(e);
