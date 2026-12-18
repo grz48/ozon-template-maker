@@ -666,6 +666,8 @@ function epsonHistoryDialog(c,onlyId=null){
   E('small',j.lines.map(l=>l.posting+' ('+l.quantity+' компл.)').join(', '),row);
   const image=E('img','',row);image.alt='Сохранённый лист '+j.article;image.loading='lazy';image.style='width:100%;max-height:240px;object-fit:contain;background:white';image.hidden=true;
   const actions=E('div','',row);actions.className='fbsActions';
+  if(j.jobId)E('small','ID Epson: '+j.jobId,row);
+  const serverLink=E('a','Проверить историю на сервере Epson',actions);serverLink.href='https://ozon-epson-print.purgenpurga.workers.dev/panel';serverLink.target='_blank';serverLink.rel='noopener noreferrer';
   const preview=B(actions,'Показать эскиз',async()=>{try{const v=await smallCacheRead(epsonImageKey(c,j.id));if(!valid()||!image.isConnected)return;if(!v?.blob)throw Error('Эскиз отсутствует на этом устройстве');const url=URL.createObjectURL(v.blob);urls.push(url);image.src=url;image.hidden=false;preview.disabled=true}catch(e){status.textContent=e.message}});
   if(outstanding){
    B(actions,'Подтвердить: напечатано',()=>{if(running||!valid()||!confirm('Все '+j.copies+' листов физически распечатаны?'))return;
@@ -914,6 +916,7 @@ async function smallOpen(c,g,cut){
       password=prompt('Пароль отклонён. Введите новый пароль Worker');if(!password)throw Error('Авторизация отменена');continue;
      }
      let data;try{data=JSON.parse(raw)}catch{throw Error('Worker HTTP '+response.status+' · '+raw.slice(0,160))}
+     if(data.jobId)epsonUpdate(c,saved.id,{jobId:data.jobId});
      if(!response.ok||data.status!=='submitted')throw Error([data.stage,data.error,'HTTP '+response.status].filter(Boolean).join(' · '));
      epsonUpdate(c,saved.id,{status:'accepted',acceptedAt:Date.now(),jobId:data.jobId||null});
      if(!epsonSavedPassword()&&confirm('Запомнить пароль Epson на этом устройстве?'))try{localStorage.setItem(epsonPasswordKey,password)}catch{}
@@ -1690,7 +1693,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},trackEpson=false
       password=prompt('Worker отклонил авторизацию. Введите правильный пароль администратора. Отмена — сохранить подготовленную партию.');
       if(!password)throw Error('Авторизация отменена. Листы сохранены в этом окне');
      }
-     let data;try{data=JSON.parse(raw)}catch{throw Error('Worker HTTP '+response.status+' · '+raw.slice(0,160))}if(!response.ok||data.status!==(real?'submitted':'preview'))throw Error([data.stage,data.error,typeof data.status==='number'?'HTTP '+data.status:data.status,'HTTP Worker '+response.status,'JPEG '+librarySize(jpeg.size)].filter(Boolean).join(' · '));
+     let data;try{data=JSON.parse(raw)}catch{throw Error('Worker HTTP '+response.status+' · '+raw.slice(0,160))}if(saved&&data.jobId)epsonUpdate(c,saved.id,{jobId:data.jobId});if(!response.ok||data.status!==(real?'submitted':'preview'))throw Error([data.stage,data.error,typeof data.status==='number'?'HTTP '+data.status:data.status,'HTTP Worker '+response.status,'JPEG '+librarySize(jpeg.size)].filter(Boolean).join(' · '));
      if(saved)epsonUpdate(c,saved.id,{status:'accepted',acceptedAt:Date.now(),jobId:data.jobId||null});
      if(!epsonSavedPassword()&&!askedToSavePassword){askedToSavePassword=true;if(confirm('Запомнить пароль Epson на этом устройстве?')){try{localStorage.setItem(epsonPasswordKey,password)}catch{}}}
      if(real)for(const row of batch){cloudUncertain.delete(row.id);cloudAccepted.add(row.id)}
