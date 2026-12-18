@@ -1898,6 +1898,19 @@ function openOriginalLibrary(){
  const order=E('select','',filters);order.setAttribute('aria-label','Сортировка');for(const [v,t] of [['recent','Сначала новые'],['name','По названию'],['size','По размеру']])E('option',t,order).value=v;
  const tools=E('div','',top);tools.className='fbsLibraryFilters';const reload=B(tools,'Обновить список',load);const check=B(tools,'Проверить копию',checkBackup);
  const backupInfo=E('small','Резервная копия: не проверена',top),count=E('small','',top);
+ const mismatch=E('details','',top);mismatch.hidden=true;
+ const mismatchTitle=E('summary','Несовпадения резервной копии',mismatch),mismatchRows=E('div','',mismatch);
+ const supplement=B(top,'Дополнить резервную копию',async()=>{
+  if(backupBusyLocal||!live())return;
+  supplement.disabled=true;
+  try{
+   if(!backupFolder)throw Error('Выберите папку копии в настройках');
+   if(await backupFolder.requestPermission({mode:'readwrite'})!=='granted')throw Error('Нет разрешения на запись');
+   backupInfo.textContent='Обновляем резервную копию…';
+   await writeAutoBackup(true);
+   await load();await checkBackup();
+  }catch(e){backupInfo.textContent='Ошибка копирования: '+e.message}finally{supplement.disabled=false}
+ });
  const storageInfo=E('small','Проверяем лимит хранилища…',top);
  const extra=E('div','',top);extra.className='fbsLibraryFilters';
  const audit=B(extra,'Анализ базы',async()=>{
@@ -2014,6 +2027,10 @@ function openOriginalLibrary(){
    const result=await libraryReadManifest(folder);
    if(!live()||folder!==backupFolder)return;
    manifest=result.entries;manifestFolder=folder;const n=entries.filter(m=>libraryBackupState(m,manifest)==='Есть в реестре копии').length;
+   const differences=entries.filter(m=>libraryBackupState(m,manifest)!=='Есть в реестре копии');
+   mismatchRows.replaceChildren();mismatch.hidden=!differences.length;mismatchTitle.textContent='Несовпадения: '+differences.length;
+   for(const m of differences){const row=E('div','',mismatchRows);row.className='fbsLine';E('strong',m.article+' · '+(m.name||m.filename),row);E('small',libraryBackupState(m,manifest),row);}
+   mismatch.open=!!differences.length;
    backupInfo.textContent='Реестр копии от '+time(result.date)+' · совпадает '+n+' из '+entries.length+'. Файл можно проверить в карточке оригинала.';render(false);
   }catch(e){if(live()){manifest=null;manifestFolder=null;backupInfo.textContent=e.message;render(false)}}finally{backupBusyLocal=false;check.disabled=false}
  }
