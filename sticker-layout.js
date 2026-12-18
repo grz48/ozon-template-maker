@@ -351,7 +351,8 @@ window.stickerDownloadAll=async()=>{
 
 // Deterministic A4 grid from category dimensions. Never resize labels to make them fit.
 function fbsGrid(r,cut='black'){
- const w=Number(r.width)*10,h=Number(r.height)*10,cap=Number(r.perSheet);
+ const rw=Number(r.width)*10,rh=Number(r.height)*10,cap=Number(r.perSheet);
+ const w=r.orientation==='portrait'?Math.min(rw,rh):Math.max(rw,rh),h=r.orientation==='portrait'?Math.max(rw,rh):Math.min(rw,rh);
  if(r.sheet!=='A4'||!Number.isFinite(w)||!Number.isFinite(h)||w<=0||h<=0||!Number.isSafeInteger(cap)||cap<2||cap>500)return null;
  // Preserve the established 70x100 mm production layout exactly.
  if(Math.abs(w-70)<.01&&Math.abs(h-100)<.01&&cap===8){
@@ -366,7 +367,7 @@ function fbsGrid(r,cut='black'){
    choices.push({w:iw,h:ih,rows,cols,spacing:0,border:0,borderX:(210-tw)/2,borderY:(297-th)/2,custom:true,line:cut,thickness:cut==='white'?.05:.04,rotate});
   }
  }
- choices.sort((a,b)=>a.rows*a.cols-b.rows*b.cols||Math.min(b.borderX,b.borderY)-Math.min(a.borderX,a.borderY)||a.rotate-b.rotate||a.cols-b.cols);
+ choices.sort((a,b)=>a.rotate-b.rotate||a.rows*a.cols-b.rows*b.cols||Math.min(b.borderX,b.borderY)-Math.min(a.borderX,a.borderY)||a.cols-b.cols);
  return choices[0]||null;
 }
 window.stickerFbsGrid=fbsGrid;
