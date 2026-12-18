@@ -915,7 +915,7 @@ async function smallOpen(c,g,cut){
      }
      let data;try{data=JSON.parse(raw)}catch{throw Error('Worker HTTP '+response.status+' · '+raw.slice(0,160))}
      if(!response.ok||data.status!=='submitted')throw Error([data.stage,data.error,'HTTP '+response.status].filter(Boolean).join(' · '));
-     epsonUpdate(c,saved.id,{status:'accepted',acceptedAt:Date.now()});
+     epsonUpdate(c,saved.id,{status:'accepted',acceptedAt:Date.now(),jobId:data.jobId||null});
      if(!epsonSavedPassword()&&confirm('Запомнить пароль Epson на этом устройстве?'))try{localStorage.setItem(epsonPasswordKey,password)}catch{}
      msg.textContent='Epson принял '+g.sheets+' листов. Подтвердите физическую печать в истории Epson.';break;
     }
@@ -1139,7 +1139,7 @@ async function epsonVerifyRoute(form,kind,id,password){
  const res=await fetch('https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/print',{method:'POST',headers:{Authorization:'Basic '+btoa('admin:'+password)},body:probe,redirect:'error'});const raw=await res.text();
  if(res.status===401&&raw.trim()==='Login required'){try{if(epsonSavedPassword()===password)localStorage.removeItem(epsonPasswordKey)}catch{}throw Error('Пароль Worker отклонён. Повторите с новым паролем.')}
  let data;try{data=JSON.parse(raw)}catch{throw Error('Не удалось проверить принтер: HTTP '+res.status)}
- if(!res.ok||data.status!=='preview'||String(data.printer)!==id)throw Error('Назначение не подтверждено сервером. Для изменённых маршрутов нужен Worker 3.0 и подходящий профиль бумаги. '+(data.error||''));
+ if(!res.ok||data.status!=='preview'||String(data.printer)!==id)throw Error('Назначение не подтверждено сервером. Проверьте, что установлен Worker 3.0.2 или новее. '+(data.error||''));
 }
 window.epsonChoosePrinter=epsonChoosePrinter;window.epsonVerifyRoute=epsonVerifyRoute;
 function epsonSavedPassword(){try{return localStorage.getItem(epsonPasswordKey)||''}catch{return ''}}
@@ -1660,7 +1660,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},trackEpson=false
      try{for(const quality of [0.98,0.95,0.92,0.88,0.84,0.8,0.75,0.7]){jpeg=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));if(jpeg&&jpeg.size<=limit)break}
      if(!jpeg||jpeg.size>limit)throw Error('JPEG превышает безопасный предел 4 МБ без уменьшения разрешения');}finally{canvas.width=canvas.height=1;}
      let saved=null;
-     const form=new FormData();form.append('file',jpeg,'sheet.jpg');form.append('productKind',route);form.append('copies',String(batch.length));form.append('postingNumber',title.slice(0,150));form.append('offerId',(r.article+' / '+r.id).slice(0,150));form.append('dryRun',String(!real));
+     const form=new FormData();form.append('file',jpeg,'sheet.jpg');form.append('productKind',route);form.append('copies',String(batch.length));form.append('postingNumber',trackEpson?'FBS '+await originalHash(new Blob([JSON.stringify(orderLines.filter(l=>l.m.article===r.article).map(l=>[l.key,l.done,l.left]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))))])):title.slice(0,150));form.append('offerId',(r.article+' / '+r.id).slice(0,150));form.append('dryRun',String(!real));
      status.textContent=(real?'Отправка':'Тест')+' задания '+batchIndex+' / '+batches.size+' · Принтер №'+kind+' · Копий: '+batch.length+' · PNG '+librarySize(r.blob.size)+' → JPEG '+librarySize(jpeg.size);
      guard();
      let response,raw;
@@ -1691,7 +1691,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},trackEpson=false
       if(!password)throw Error('Авторизация отменена. Листы сохранены в этом окне');
      }
      let data;try{data=JSON.parse(raw)}catch{throw Error('Worker HTTP '+response.status+' · '+raw.slice(0,160))}if(!response.ok||data.status!==(real?'submitted':'preview'))throw Error([data.stage,data.error,typeof data.status==='number'?'HTTP '+data.status:data.status,'HTTP Worker '+response.status,'JPEG '+librarySize(jpeg.size)].filter(Boolean).join(' · '));
-     if(saved)epsonUpdate(c,saved.id,{status:'accepted',acceptedAt:Date.now()});
+     if(saved)epsonUpdate(c,saved.id,{status:'accepted',acceptedAt:Date.now(),jobId:data.jobId||null});
      if(!epsonSavedPassword()&&!askedToSavePassword){askedToSavePassword=true;if(confirm('Запомнить пароль Epson на этом устройстве?')){try{localStorage.setItem(epsonPasswordKey,password)}catch{}}}
      if(real)for(const row of batch){cloudUncertain.delete(row.id);cloudAccepted.add(row.id)}
      entry.done=true;entry.state=real?'Принято Epson':'Тест пройден';paint();current=null;
