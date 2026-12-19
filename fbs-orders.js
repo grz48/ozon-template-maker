@@ -140,7 +140,7 @@ async function migrateOriginalGroups(db,plans,before,valid,report){
    let n=0;
    for(const [id,g] of plans){
     if(!valid())throw Error('Операция отменена');
-    const hash=id.split(':')[1],existing=await get(bs,id);
+    const existing=await get(bs,id);
     if(existing!==undefined&&(!(existing instanceof Blob)||sharedImageKey(await originalHash(existing),existing.size,existing.type)!==id))throw Error('Общий файл повреждён или изменился');
     for(const p of g){
      if(!valid())throw Error('Операция отменена');
@@ -208,7 +208,7 @@ async function cleanupLegacyBackups(root,entries,confirmManifest){
  validateBackupEntries(entries);
  const dir=await root.getDirectoryHandle(backupImageDir);
  const unique=new Map(entries.map(m=>[legacyBackupName(m),m]));
- const warnings=[];
+ let removed=0;const warnings=[];
  for(const [name,m] of unique){
   try{
    if(m.file!==packedBackupName(m))throw Error('Новая копия не в служебном формате');
@@ -2094,8 +2094,8 @@ function openOriginalLibrary(){
    report.textContent=['Все магазины · диагностика без изменений','Привязок: '+snap.meta.length,'Физических файлов: '+physical.size,'Уникальных: '+unique.size,'Повторов: '+(physical.size-unique.size),'Объём файлов: '+librarySize(actual),'Объём всех привязок: '+librarySize(logical),'Потенциальная экономия: '+librarySize(Math.max(0,actual-minimum)),'Отсутствуют: '+missing,'Несовпадение контрольной суммы: '+bad,'История версий и кэш печати не учитываются.'].join('\n');
   }catch(e){report.textContent='Ошибка анализа: '+e.message}finally{audit.disabled=false}
  });
- B(extra,'Оптимизировать базу',async()=>{
-  if(backupBusyLocal||!live())return;backupBusyLocal=true;
+ const optimize=B(extra,'Оптимизировать базу',async()=>{
+  if(backupBusyLocal||!live())return;backupBusyLocal=true;optimize.disabled=true;
   const report=E('p','Проверяем резервную копию всех магазинов…',top);report.style.whiteSpace='pre-wrap';
   try{
    const folder=backupFolder;if(!folder||await folder.requestPermission({mode:'read'})!=='granted')throw Error('Нет доступа к резервной копии');
@@ -2112,15 +2112,15 @@ function openOriginalLibrary(){
     if(!groups.has(id))groups.set(id,[]);groups.get(id).push({m,blob});
     report.textContent='Проверено '+(++n)+' / '+snap.meta.length;
    }
-   const plans=Array.from(groups).filter(([id,g])=>g.length>1&&g.some(p=>!imageAlias(snap.raw.get(p.m.key))));
-   if(!plans.length){report.textContent='Нет новых дубликатов для объединения';return}
-   if(!confirm('Объединить одинаковые оригиналы во всех магазинах? Привязки сохранятся.'))return;
+   const plans=Array.from(groups).filter(([id,g])=>g.some(p=>!imageAlias(snap.raw.get(p.m.key))||snap.raw.get(p.m.key).sharedImage!==id));
+   if(!plans.length){report.textContent='Все текущие оригиналы уже в едином хранилище';return}
+   if(!confirm('Перевести оригиналы всех магазинов в единое хранилище? Проверено '+n+' привязок; все артикулы и исходные байты сохранятся.')){report.textContent='Оптимизация отменена пользователем';return}
    if(!live()||folder!==backupFolder)throw Error('Операция отменена');
    const saved=await migrateOriginalGroups(await openDb(),plans,snap.raw,()=>live()&&folder===backupFolder,report);
    const after=await sourceSnapshot();for(const [id,g] of plans)for(const p of g){const b=after.blobs.get(p.m.key);if(!b||await originalHash(b)!==id.split(':')[1])throw Error('Не пройдена итоговая проверка; используйте резервную копию')}
    report.textContent='Оптимизация завершена. Привязок: '+after.meta.length+' · освобождено данных оригиналов: '+librarySize(saved);
    await load();await updateStorage();
-  }catch(e){report.textContent='Ошибка оптимизации: '+e.message}finally{backupBusyLocal=false}
+  }catch(e){report.textContent='Ошибка оптимизации: '+e.message}finally{backupBusyLocal=false;optimize.disabled=false}
  });
  B(extra,'История печати',()=>libraryPrintHistoryDialog(c));
  const refreshOrders=B(extra,'Обновить заказы',async()=>{refreshOrders.disabled=true;try{await sync(true);if(live())await load()}finally{refreshOrders.disabled=false}});
@@ -2163,7 +2163,7 @@ function openOriginalLibrary(){
    }
   }
   count.textContent='Найдено: '+found.length+' из '+entries.length+' · показано '+Math.min(limit,found.length);
-  stats.textContent=entries.length+' оригиналов · '+librarySize(entries.reduce((n,m)=>n+(Number(m.size)||0),0))+' исходных файлов';
+  stats.textContent=entries.length+' оригиналов · '+librarySize(entries.reduce((n,m)=>n+(Number(m.size)||0),0))+' по привязкам (фактический объём — в анализе базы)';
   if(!found.length&&!posts.length)E('p',entries.length?'Нет совпадений по фильтру.':'В этом магазине ещё нет сохранённых оригиналов.',rows);
   const jobs=[];
   for(const m of found.slice(0,limit)){
