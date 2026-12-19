@@ -21,7 +21,9 @@ function imageGet(bs,k){
 function imagePut(bs,blob,k,hash){
  if(!/^[a-f0-9]{64}$/.test(hash)||!(blob instanceof Blob)){bs.transaction.abort();return}
  const shared=sharedImageKey(hash,blob.size,blob.type);
- const r=bs.get(shared);r.onsuccess=()=>{if(!r.result)bs.put(blob,shared);else if(!(r.result instanceof Blob)||r.result.size!==blob.size||r.result.type!==blob.type){bs.transaction.abort();return}bs.put({sharedImage:shared},k)};
+ // All callers provide bytes whose hash was checked before the transaction.
+ // Rewriting the same key is safe and also repairs a damaged shared value.
+ bs.put(blob,shared);bs.put({sharedImage:shared},k);
 }
 async function dbRead(store,k,index=false){const db=await openDb();return new Promise((ok,no)=>{const tx=db.transaction(store),s=tx.objectStore(store),r=store==='images'?imageGet(s,k):index?s.index('client').getAll(k):s.get(k);r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error||Error('Ошибка чтения оригинала'));tx.onabort=()=>no(tx.error||Error('Чтение прервано'))})}
 // Original files stay on this device. File inputs do not expose absolute Android paths.
@@ -120,6 +122,42 @@ function assertBackupCoverage(oldEntries,newEntries){
   throw Error('В папке уже есть оригинал '+old.article+', отсутствующий или отличающийся в браузере. Сначала восстановите копию или выберите новую папку.');
  }
  return replaced;
+}
+// Keep the transaction active while comparing the actual bytes, not just file sizes.
+// All writes commit together; a mismatch or interrupted operation aborts the transaction.
+async function migrateOriginalGroups(db,plans,before,valid,report){
+ return new Promise((ok,no)=>{
+  const tx=db.transaction(['meta','images'],'readwrite'),ms=tx.objectStore('meta'),bs=tx.objectStore('images');
+  let reason,saved=0,finished=false;
+  const abort=e=>{reason=e instanceof Error?e:Error(String(e));finished=true;try{tx.abort()}catch{}};
+  tx.oncomplete=()=>ok(saved);tx.onabort=tx.onerror=()=>{finished=true;no(reason||tx.error||Error('Оптимизация отменена'))};
+  const get=(store,k)=>new Promise((resolve,reject)=>{const r=store.get(k);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
+  const keepAlive=()=>{if(finished)return;const r=ms.count();r.onsuccess=keepAlive};
+  keepAlive();
+  (async()=>{
+   let n=0;
+   for(const [id,g] of plans){
+    if(!valid())throw Error('Операция отменена');
+    const hash=id.split(':')[1],existing=await get(bs,id);
+    if(existing!==undefined&&(!(existing instanceof Blob)||sharedImageKey(await originalHash(existing),existing.size,existing.type)!==id))throw Error('Общий файл повреждён или изменился');
+    for(const p of g){
+     if(!valid())throw Error('Операция отменена');
+     const m=await get(ms,p.m.key),v=await get(bs,p.m.key),prior=before.get(p.m.key);
+     if(JSON.stringify(m)!==JSON.stringify(p.m))throw Error('Привязка изменилась: '+p.m.article);
+     if(imageAlias(prior)?!imageAlias(v)||v.sharedImage!==prior.sharedImage:!(v instanceof Blob))throw Error('Файл изменился: '+p.m.article);
+     const blob=imageAlias(v)?await get(bs,v.sharedImage):v;
+     if(!(blob instanceof Blob)||sharedImageKey(await originalHash(blob),blob.size,blob.type)!==id)throw Error('Содержимое изменилось: '+p.m.article);
+     if(!imageAlias(v))saved+=blob.size;
+    }
+    // A verified group replaces only its own records, never another article's bytes.
+    if(!existing){saved-=g[0].blob.size;bs.put(g[0].blob,id)}
+    for(const p of g)bs.put({sharedImage:id},p.m.key);
+    report.textContent='Объединение групп '+(++n)+' / '+plans.length;
+   }
+   if(!valid())throw Error('Операция отменена');
+   finished=true;
+  })().catch(abort);
+ });
 }
 async function sourceSnapshot(){
  const db=await openDb();return new Promise((ok,no)=>{
@@ -2039,19 +2077,19 @@ function openOriginalLibrary(){
  const audit=B(extra,'Анализ базы',async()=>{
   audit.disabled=true;const report=E('p','Анализ всех магазинов…',top);report.style.whiteSpace='pre-wrap';report.setAttribute('role','status');
   try{
-   const db=await openDb();const keys=await new Promise((ok,no)=>{const t=db.transaction('meta'),r=t.objectStore('meta').getAllKeys();r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
-   const unique=new Map();let total=0,bytes=0,saved=0,missing=0,bad=0;
-   for(const k of keys){
+   const snap=await sourceSnapshot(),unique=new Map(),physical=new Map();let total=0,missing=0,bad=0,logical=0;
+   for(const m of snap.meta){
     if(!live())return;
-    const m=await dbRead('meta',k),b=await dbRead('images',k);total++;
-    if(!b?.size){missing++;continue}
-    const h=await originalHash(b);bytes+=b.size;
-    if(m?.sha256&&m.sha256!==h)bad++;
-    const id=h+':'+b.size+':'+b.type;
-    if(unique.has(id))saved+=b.size;else unique.set(id,b.size);
-    report.textContent='Проверено '+total+' / '+keys.length;
+    const b=snap.blobs.get(m.key),raw=snap.raw.get(m.key);total++;
+    if(!(b instanceof Blob)||!b.size){missing++;continue}
+    const h=await originalHash(b);logical+=b.size;
+    if(m.sha256&&m.sha256!==h)bad++;
+    unique.set(sharedImageKey(h,b.size,b.type),b.size);
+    physical.set(imageAlias(raw)?raw.sharedImage:m.key,b.size);
+    report.textContent='Проверено '+total+' / '+snap.meta.length;
    }
-   report.textContent=['Все магазины · диагностика без изменений','Привязок: '+keys.length,'Файлов: '+(total-missing),'Уникальных: '+unique.size,'Повторов: '+(total-missing-unique.size),'Объём: '+librarySize(bytes),'Потенциальная экономия: '+librarySize(saved),'Отсутствуют: '+missing,'Несовпадение контрольной суммы: '+bad,'История версий и кэш печати не учитываются.'].join('\n');
+   const actual=sum([...physical.values()],x=>x),minimum=sum([...unique.values()],x=>x);
+   report.textContent=['Все магазины · диагностика без изменений','Привязок: '+snap.meta.length,'Физических файлов: '+physical.size,'Уникальных: '+unique.size,'Повторов: '+(physical.size-unique.size),'Объём файлов: '+librarySize(actual),'Объём всех привязок: '+librarySize(logical),'Потенциальная экономия: '+librarySize(Math.max(0,actual-minimum)),'Отсутствуют: '+missing,'Несовпадение контрольной суммы: '+bad,'История версий и кэш печати не учитываются.'].join('\n');
   }catch(e){report.textContent='Ошибка анализа: '+e.message}finally{audit.disabled=false}
  });
  B(extra,'Оптимизировать базу',async()=>{
@@ -2076,21 +2114,7 @@ function openOriginalLibrary(){
    if(!plans.length){report.textContent='Нет новых дубликатов для объединения';return}
    if(!confirm('Объединить одинаковые оригиналы во всех магазинах? Привязки сохранятся.'))return;
    if(!live()||folder!==backupFolder)throw Error('Операция отменена');
-   const db=await openDb();let saved=0;
-   await new Promise((ok,no)=>{
-    const tx=db.transaction(['meta','images'],'readwrite'),ms=tx.objectStore('meta'),bs=tx.objectStore('images');
-    let reason;const abort=msg=>{reason=Error(msg);tx.abort()};
-    for(const [id,g] of plans){
-     const existing=bs.get(id);existing.onsuccess=()=>{
-      if(existing.result&&existing.result!==snap.raw.get(id)&&(!snap.raw.has(id)||existing.result.size!==snap.raw.get(id).size||existing.result.type!==snap.raw.get(id).type))return abort('Общий файл изменился');
-      // Rewrite from verified bytes, atomically with all aliases.
-      bs.put(g[0].blob,id);let removed=0;
-      for(const p of g){const r=ms.get(p.m.key);r.onsuccess=()=>{if(JSON.stringify(r.result)!==JSON.stringify(p.m))return abort('База изменилась');const q=bs.get(p.m.key);q.onsuccess=()=>{const before=snap.raw.get(p.m.key),v=q.result;if(imageAlias(before)?v?.sharedImage!==before.sharedImage:!(v instanceof Blob)||v.size!==before.size||v.type!==before.type)return abort('Файл изменился');bs.put({sharedImage:id},p.m.key);saved+=!imageAlias(before)?p.blob.size:0}}}
-      if(!existing.result)saved-=g[0].blob.size;
-     };
-    }
-    tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(reason||tx.error||Error('Оптимизация отменена'));
-   });
+   const saved=await migrateOriginalGroups(await openDb(),plans,snap.raw,()=>live()&&folder===backupFolder,report);
    const after=await sourceSnapshot();for(const [id,g] of plans)for(const p of g){const b=after.blobs.get(p.m.key);if(!b||await originalHash(b)!==id.split(':')[1])throw Error('Не пройдена итоговая проверка; используйте резервную копию')}
    report.textContent='Оптимизация завершена. Привязок: '+after.meta.length+' · освобождено данных оригиналов: '+librarySize(saved);
    await load();await updateStorage();
