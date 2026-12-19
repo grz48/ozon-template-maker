@@ -2133,6 +2133,29 @@ function openOriginalLibrary(){
    report.textContent=['Управление хранилищем · только диагностика',...Array.from(totals,([name,v])=>name+': '+librarySize(v.bytes)+' · записей '+v.count),'Всего измерено: '+librarySize(known),'Оценка браузера: '+(estimate?.usage!=null?librarySize(estimate.usage):'недоступна'),'Разница включает служебные данные и другие хранилища.','Непрозрачных или недоступных ответов кэша: '+cacheUnknown,'Файлы без обнаруженной привязки не считаются безопасными для удаления автоматически.','Ничего не удалено.'].join('\n');
   }catch(e){report.textContent='Ошибка диагностики: '+e.message}finally{storageAudit.disabled=false}
  });
+ const printAudit=B(extra,'Подробно: память печати',async()=>{
+  printAudit.disabled=true;
+  const panel=E('div','',top),status=E('p','Читаем записи печати…',panel);status.setAttribute('role','status');
+  B(panel,'Закрыть отчёт',()=>panel.remove());
+  try{
+   const db=await smallCacheDb(),records=[];
+   await new Promise((ok,no)=>{
+    const tx=db.transaction('sheets','readonly'),r=tx.objectStore('sheets').openCursor();
+    r.onsuccess=()=>{const c=r.result;if(!c)return;let parts;try{parts=JSON.parse(c.key)}catch{}if(!Array.isArray(parts))parts=[];
+     const v=c.value;let bytes=v?.blob instanceof Blob?v.blob.size:0;for(const row of Array.isArray(v?.rows)?v.rows:[])if(row.blob instanceof Blob)bytes+=row.blob.size;
+     const type=typeof parts[0]==='string'?parts[0]:'Неизвестный ключ';
+     records.push({type,article:typeof parts[2]==='string'&&/^\d+$/.test(parts[2])?parts[2]:'',bytes,at:Number(v?.at)||0,fields:Object.keys(v||{}).join(', ')});c.continue()};
+    tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Ошибка чтения'));
+   });
+   if(!live()||!panel.isConnected)return;
+   const groups=new Map();for(const r of records){if(!groups.has(r.type))groups.set(r.type,[]);groups.get(r.type).push(r)}
+   status.textContent='Записей: '+records.length+' · '+librarySize(records.reduce((n,r)=>n+r.bytes,0))+' · ничего не удалено';
+   for(const [type,rows] of [...groups].sort((a,b)=>b[1].reduce((n,r)=>n+r.bytes,0)-a[1].reduce((n,r)=>n+r.bytes,0))){
+    const d=E('details','',panel);E('summary',type+' · '+rows.length+' · '+librarySize(rows.reduce((n,r)=>n+r.bytes,0)),d);
+    for(const r of rows.sort((a,b)=>b.bytes-a.bytes))E('p',[r.article?'Артикул '+r.article:'Запись',librarySize(r.bytes),r.at?new Date(r.at).toLocaleString():'Дата не сохранена','Поля: '+r.fields].join(' · '),d);
+   }
+  }catch(e){status.textContent='Ошибка диагностики: '+e.message}finally{printAudit.disabled=false}
+ });
  const optimize=B(extra,'Оптимизировать базу',async()=>{
   if(backupBusyLocal||!live())return;backupBusyLocal=true;optimize.disabled=true;
   const report=E('p','Проверяем резервную копию всех магазинов…',top);report.style.whiteSpace='pre-wrap';
