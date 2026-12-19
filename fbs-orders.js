@@ -9,7 +9,7 @@ const key=(c,a)=>JSON.stringify([String(c),String(a)]);
 const cacheKey=c=>'fbsOrders:v1:'+c;
 const stateKey=c=>'fbsPrintState:v1:'+c;
 const labels={awaiting_packaging:'Ожидает сборки',awaiting_deliver:'Ожидает отгрузки',delivering:'Доставляется',delivered:'Доставлен',cancelled:'Отменён',awaiting_registration:'Ожидает регистрации',awaiting_approve:'Ожидает подтверждения',arbitration:'Арбитраж',client_arbitration:'Арбитраж доставки',driver_pickup:'У водителя',acceptance_in_progress:'Приёмка',not_accepted:'Не принят',sent_by_seller:'Отправлен'};
-function openDb(){if(!dbPromise)dbPromise=new Promise((resolve,reject)=>{const r=indexedDB.open('OzonPrintSources',2);r.onupgradeneeded=()=>{const db=r.result;if(db.objectStoreNames.contains('meta'))return;const m=db.createObjectStore('meta',{keyPath:'key'});m.createIndex('client','client');db.createObjectStore('images')};r.onsuccess=()=>{r.result.onversionchange=()=>{r.result.close();dbPromise=null};resolve(r.result)};r.onerror=()=>{dbPromise=null;reject(r.error)};r.onblocked=()=>reject(Error('База печати занята другой вкладкой'))});return dbPromise}
+function openDb(){if(!dbPromise)dbPromise=new Promise((resolve,reject)=>{const r=indexedDB.open('OzonPrintSources',2);r.onupgradeneeded=()=>{const db=r.result;if(db.objectStoreNames.contains('meta'))return;const m=db.createObjectStore('meta',{keyPath:'key'});m.createIndex('client','client');db.createObjectStore('images')};r.onsuccess=()=>{r.result.onversionchange=()=>{r.result.close();dbPromise=null};resolve(r.result)};r.onerror=()=>{dbPromise=null;reject(r.error)};r.onblocked=()=>{dbPromise=null;reject(Error('База печати занята другой вкладкой'))}});return dbPromise}
 function sharedImageKey(hash,size,mime){return '@shared:'+hash+':'+size+':'+mime}
 function imageAlias(v){return v&&typeof v.sharedImage==='string'&&v.sharedImage.startsWith('@shared:')}
 function imageGet(bs,k){
@@ -19,6 +19,7 @@ function imageGet(bs,k){
  return out;
 }
 function imagePut(bs,blob,k,hash){
+ if(!/^[a-f0-9]{64}$/.test(hash)||!(blob instanceof Blob)){bs.transaction.abort();return}
  const shared=sharedImageKey(hash,blob.size,blob.type);
  const r=bs.get(shared);r.onsuccess=()=>{if(!r.result)bs.put(blob,shared);else if(!(r.result instanceof Blob)||r.result.size!==blob.size||r.result.type!==blob.type){bs.transaction.abort();return}bs.put({sharedImage:shared},k)};
 }
@@ -167,7 +168,7 @@ async function cleanupLegacyBackups(root,entries,confirmManifest){
  validateBackupEntries(entries);
  const dir=await root.getDirectoryHandle(backupImageDir);
  const unique=new Map(entries.map(m=>[legacyBackupName(m),m]));
- let removed=0;const warnings=[];
+ const warnings=[];
  for(const [name,m] of unique){
   try{
    if(m.file!==packedBackupName(m))throw Error('Новая копия не в служебном формате');
@@ -512,14 +513,14 @@ async function performPhotoBatch(c,articles,force){
 }
 async function loadPhotoEntries(c,articles,force=false){
  const ids=[...new Set(articles.map(String))],wait=[],todo=[];
- for(const a of ids){const k=photoId(c,a),job=photoJoimageGet(bs,k);
+ for(const a of ids){const k=photoId(c,a),job=photoJobs.get(k);
   if(job)wait.push([a,force?job.then(()=>loadPhotoEntries(c,[a],true)).then(m=>m.get(a)):job]);
   else todo.push(a);
  }
  if(todo.length){
   const batch=performPhotoBatch(c,todo,force).catch(e=>new Map(todo.map(a=>[a,{entry:photoEntry(c,a),error:e.message}])));
   for(const a of todo){
-   const k=photoId(c,a),job=batch.then(m=>m.get(a)).finally(()=>{if(photoJoimageGet(bs,k)===job)photoJobs.delete(k)});
+   const k=photoId(c,a),job=batch.then(m=>m.get(a)).finally(()=>{if(photoJobs.get(k)===job)photoJobs.delete(k)});
    photoJobs.set(k,job);wait.push([a,job]);
   }
  }
@@ -1998,7 +1999,7 @@ async function libraryReplace(c,m,file,old,guard){
     const image=imageGet(bs,k);image.onsuccess=()=>{
      try{guard();if(currentLines(c).some(l=>l.p.offer_id===m.article&&l.done>0))throw Error('Заказ уже отмечен напечатанным')}catch(e){abort(e.message);return}
      if(!image.result||image.result.size!==old.size||image.result.type!==old.type){abort('Старый файл изменился');return}
-     bs.put(old,libraryArchiveKey(c,m.article,oldHash));imagePut(bs,file,k,sha);ms.put(next);
+     imagePut(bs,old,libraryArchiveKey(c,m.article,oldHash),oldHash);imagePut(bs,file,k,sha);ms.put(next);
     }
    };tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(reason||tx.error||Error('Не удалось заменить оригинал'));
   });
@@ -2084,7 +2085,7 @@ function openOriginalLibrary(){
       if(existing.result&&existing.result!==snap.raw.get(id)&&(!snap.raw.has(id)||existing.result.size!==snap.raw.get(id).size||existing.result.type!==snap.raw.get(id).type))return abort('Общий файл изменился');
       // Rewrite from verified bytes, atomically with all aliases.
       bs.put(g[0].blob,id);let removed=0;
-      for(const p of g){const r=ms.get(p.m.key);r.onsuccess=()=>{if(JSON.stringify(r.result)!==JSON.stringify(p.m))return abort('База изменилась');const q=bs.get(p.m.key);q.onsuccess=()=>{const before=snap.raw.get(p.m.key),v=q.result;if(imageAlias(before)?v?.sharedImage!==before.sharedImage:!(v instanceof Blob)||v.size!==before.size||v.type!==before.type)return abort('Файл изменился');if(!imageAlias(before))removed+=p.blob.size;bs.put({sharedImage:id},p.m.key);saved+=!imageAlias(before)?p.blob.size:0}}}
+      for(const p of g){const r=ms.get(p.m.key);r.onsuccess=()=>{if(JSON.stringify(r.result)!==JSON.stringify(p.m))return abort('База изменилась');const q=bs.get(p.m.key);q.onsuccess=()=>{const before=snap.raw.get(p.m.key),v=q.result;if(imageAlias(before)?v?.sharedImage!==before.sharedImage:!(v instanceof Blob)||v.size!==before.size||v.type!==before.type)return abort('Файл изменился');bs.put({sharedImage:id},p.m.key);saved+=!imageAlias(before)?p.blob.size:0}}}
       if(!existing.result)saved-=g[0].blob.size;
      };
     }
