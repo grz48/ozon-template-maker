@@ -131,8 +131,10 @@ async function migrateOriginalGroups(db,plans,before,valid,report){
   let reason,saved=0,finished=false;
   const abort=e=>{reason=e instanceof Error?e:Error(String(e));finished=true;try{tx.abort()}catch{}};
   tx.oncomplete=()=>ok(saved);tx.onabort=tx.onerror=()=>{finished=true;no(reason||tx.error||Error('Оптимизация отменена'))};
-  const get=(store,k)=>new Promise((resolve,reject)=>{const r=store.get(k);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
-  const keepAlive=()=>{if(finished)return;const r=ms.count();r.onsuccess=keepAlive};
+  const queue=[];
+  const request=fn=>new Promise((resolve,reject)=>queue.push(()=>{try{const r=fn();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)}catch(e){reject(e)}}));
+  const get=(store,k)=>request(()=>store.get(k)),put=(store,v,k)=>request(()=>store.put(v,k));
+  const keepAlive=()=>{if(finished)return;for(const op of queue.splice(0))op();const r=ms.count();r.onsuccess=keepAlive};
   keepAlive();
   (async()=>{
    let n=0;
@@ -150,8 +152,8 @@ async function migrateOriginalGroups(db,plans,before,valid,report){
      if(!imageAlias(v))saved+=blob.size;
     }
     // A verified group replaces only its own records, never another article's bytes.
-    if(!existing){saved-=g[0].blob.size;bs.put(g[0].blob,id)}
-    for(const p of g)bs.put({sharedImage:id},p.m.key);
+    if(!existing){saved-=g[0].blob.size;await put(bs,g[0].blob,id)}
+    for(const p of g)await put(bs,{sharedImage:id},p.m.key);
     report.textContent='Объединение групп '+(++n)+' / '+plans.length;
    }
    if(!valid())throw Error('Операция отменена');
