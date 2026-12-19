@@ -276,11 +276,35 @@ function fresh(c){if(window.backupRestoring||busy||c!==ptClient()||!lastRun||Dat
 function currentLines(c){const st=states(c);return pendingLines(records,registry,st).map(l=>enrich(l,readRules(c),st))}
 function markPrinted(c,l){if(!fresh(c))return;let latest=currentLines(c).find(x=>x.key===l.key);if(!latest?.ready||!latest.left)return;const answer=prompt('Сколько ПОЛНЫХ заказанных комплектов/товаров напечатано? Один комплект: '+latest.r.pack+' шт. Осталось '+latest.left+' комплектов/товаров.',String(latest.left));if(answer===null||!/^\d+$/.test(answer))return;const n=Number(answer);if(!fresh(c))return;latest=currentLines(c).find(x=>x.key===l.key);if(!latest?.ready||!Number.isSafeInteger(n)||n<1||n>latest.left)return;const st=states(c);st[l.key]={printed:latest.done+n,rule:latest.r,at:Date.now()};try{localStorage.setItem(stateKey(c),JSON.stringify(st));scheduleAutoBackup();show()}catch(e){setStatus('Не удалось сохранить отметку: '+e.message)}}
 function groupSnapshot(items){return JSON.stringify(items.map(l=>[l.key,l.left,l.done,l.p.quantity,l.r.width,l.r.height,l.r.orientation,l.r.pack,l.r.perSheet,l.r.sheet,l.r.paper,smallEnabled(l.r),l.m?.sha256||'']).sort((a,b)=>a[0].localeCompare(b[0])))}
-function markGroupPrinted(c,g){
- if(!fresh(c))return;const snap=groupSnapshot(g.items),find=()=>productionGroups(currentLines(c)).flatMap(x=>x.products).find(x=>x.key===g.key);const first=find();if(!first||groupSnapshot(first.items)!==snap){setStatus('Очередь изменилась. Проверьте актуальные задания.');show();return}
- if(!confirm('Подтвердить, что ВСЕ '+g.sheets+' листов ('+g.pieces+' изделий) для '+new Set(g.items.map(l=>l.post.posting_number)).size+' отправлений действительно напечатаны? Это только локальная отметка.'))return;
- if(!fresh(c))return;const latest=find();if(!latest||groupSnapshot(latest.items)!==snap){setStatus('Очередь изменилась. Отметки не сохранены.');show();return}
- try{const st=states(c),at=Date.now();for(const l of latest.items)st[l.key]={printed:l.done+l.left,rule:l.r,at};localStorage.setItem(stateKey(c),JSON.stringify(st));scheduleAutoBackup();show()}catch(e){setStatus('Не удалось сохранить отметки: '+e.message)}
+let markingGroup=false;
+async function markGroupPrinted(c,g,small=false){
+ const notify=msg=>{setStatus(msg);smallSay(c,msg)};
+ if(markingGroup){notify('Уже выполняется подтверждение партии.');return}
+ markingGroup=true;
+ try{
+  const snap=groupSnapshot(g.items),find=()=>productionGroups(small?epsonNewLines(c):currentLines(c)).flatMap(x=>x.products).find(x=>x.key===g.key);
+  const check=async()=>{
+   if(c!==ptClient()||c!==viewClient||window.backupRestoring)throw Error('Магазин изменился или выполняется восстановление.');
+   if(!fresh(c)){
+    notify('Обновляем заказы перед подтверждением…');
+    for(let n=0;busy&&n<120;n++)await new Promise(ok=>setTimeout(ok,500));
+    if(!fresh(c)&&!busy)await sync(false);
+    if(!fresh(c))throw Error('Не удалось получить актуальные заказы. Повторите после обновления.');
+   }
+   const latest=find();
+   if(!latest||groupSnapshot(latest.items)!==snap)throw Error('Состав партии изменился. Проверьте обновлённый список.');
+   if(latest.items.some(l=>epsonBlocked(c).has(l.key)))throw Error('Есть задания Epson, ожидающие подтверждения. Подтвердите их в истории печати.');
+   return latest;
+  };
+  await check();
+  if(!confirm('Подтвердить, что ВСЕ '+g.sheets+' листов ('+g.pieces+' изделий) действительно напечатаны? Это только локальная отметка.')){notify('Подтверждение отменено.');return}
+  const latest=await check(),st=states(c),at=Date.now();
+  for(const l of latest.items)st[l.key]={printed:l.done+l.left,rule:l.r,at};
+  localStorage.setItem(stateKey(c),JSON.stringify(st));
+  try{scheduleAutoBackup()}catch{}
+  show();notify('Партия отмечена напечатанной: '+g.units+' компл. · '+g.sheets+' листов. Заказы перенесены к сборке, если все позиции готовы.');
+ }catch(e){show();notify('Не удалось подтвердить партию: '+e.message);alert('Не удалось подтвердить партию: '+e.message)}
+ finally{markingGroup=false}
 }
 function markPacked(c,post){if(!fresh(c))return;const latest=records.find(x=>x.posting_number===post.posting_number);if(!latest||stage(latest,currentLines(c),readPacked(c))!=='assembly')return;if(!confirm('Все позиции отправления '+post.posting_number+' собраны? Это локальная отметка, Ozon не изменяется.'))return;if(!fresh(c))return;const cur=records.find(x=>x.posting_number===post.posting_number);if(!cur||stage(cur,currentLines(c),readPacked(c))!=='assembly')return;try{const st=readPacked(c);st[JSON.stringify([cur.posting_number])]={signature:signature(cur),at:Date.now()};localStorage.setItem(packKey(c),JSON.stringify(st));scheduleAutoBackup();show()}catch(e){setStatus(e.message)}}
 async function downloadOriginal(c,l){try{if(c!==ptClient())return;const blob=await dbRead('images',key(c,l.p.offer_id));if(c!==ptClient())return;if(!blob)throw Error('Оригинал отсутствует');const url=URL.createObjectURL(blob),a=E('a','');a.href=url;a.download=l.m.filename||l.p.offer_id;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)}catch(e){setStatus(e.message)}}
@@ -1276,7 +1300,7 @@ function showSmallQueue(){
   const actions=E('div','',row);actions.className='fbsActions';
   const prepare=B(actions,'Подготовить лист',()=>smallRunGroups(c,[g],cut));prepare.disabled=!!smallRun||!cut;
   const open=B(actions,'Открыть готовый лист',()=>smallOpen(c,g,cut));open.disabled=true;
-  const mark=B(actions,'Отметить партию напечатанной',()=>markGroupPrinted(c,g));mark.disabled=!!smallRun;
+  const mark=B(actions,'Отметить партию напечатанной',async()=>{mark.disabled=true;try{await markGroupPrinted(c,g,true)}finally{if(mark.isConnected)mark.disabled=!!smallRun}});mark.disabled=!!smallRun;
   const detail=E('details','',row);E('summary','Отправления: '+new Set(g.items.map(x=>x.post.posting_number)).size,detail);for(const x of g.items)E('small',x.post.posting_number+' · '+x.left+' компл. · '+x.plan.sheets+' листов',detail);
   if(cut)smallCacheRead(smallCacheKey(c,article,cut,dpi,l.r)).then(async v=>{
    if(!tag.isConnected||c!==viewClient||cut!==smallCut(c)||dpi!==smallDpi())return;
