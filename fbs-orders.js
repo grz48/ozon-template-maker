@@ -9,8 +9,20 @@ const key=(c,a)=>JSON.stringify([String(c),String(a)]);
 const cacheKey=c=>'fbsOrders:v1:'+c;
 const stateKey=c=>'fbsPrintState:v1:'+c;
 const labels={awaiting_packaging:'Ожидает сборки',awaiting_deliver:'Ожидает отгрузки',delivering:'Доставляется',delivered:'Доставлен',cancelled:'Отменён',awaiting_registration:'Ожидает регистрации',awaiting_approve:'Ожидает подтверждения',arbitration:'Арбитраж',client_arbitration:'Арбитраж доставки',driver_pickup:'У водителя',acceptance_in_progress:'Приёмка',not_accepted:'Не принят',sent_by_seller:'Отправлен'};
-function openDb(){if(!dbPromise)dbPromise=new Promise((resolve,reject)=>{const r=indexedDB.open('OzonPrintSources',1);r.onupgradeneeded=()=>{const db=r.result;const m=db.createObjectStore('meta',{keyPath:'key'});m.createIndex('client','client');db.createObjectStore('images')};r.onsuccess=()=>resolve(r.result);r.onerror=()=>{dbPromise=null;reject(r.error)};r.onblocked=()=>reject(Error('База печати занята другой вкладкой'))});return dbPromise}
-async function dbRead(store,k,index=false){const db=await openDb();return new Promise((ok,no)=>{const tx=db.transaction(store),s=tx.objectStore(store),r=index?s.index('client').getAll(k):s.get(k);r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
+function openDb(){if(!dbPromise)dbPromise=new Promise((resolve,reject)=>{const r=indexedDB.open('OzonPrintSources',2);r.onupgradeneeded=()=>{const db=r.result;if(db.objectStoreNames.contains('meta'))return;const m=db.createObjectStore('meta',{keyPath:'key'});m.createIndex('client','client');db.createObjectStore('images')};r.onsuccess=()=>{r.result.onversionchange=()=>{r.result.close();dbPromise=null};resolve(r.result)};r.onerror=()=>{dbPromise=null;reject(r.error)};r.onblocked=()=>reject(Error('База печати занята другой вкладкой'))});return dbPromise}
+function sharedImageKey(hash,size,mime){return '@shared:'+hash+':'+size+':'+mime}
+function imageAlias(v){return v&&typeof v.sharedImage==='string'&&v.sharedImage.startsWith('@shared:')}
+function imageGet(bs,k){
+ const out={result:undefined,onsuccess:null,onerror:null};
+ const r=bs.get(k);r.onerror=()=>out.onerror?.(r);
+ r.onsuccess=()=>{if(imageAlias(r.result)){const q=bs.get(r.result.sharedImage);q.onerror=()=>out.onerror?.(q);q.onsuccess=()=>{out.result=q.result;out.onsuccess?.()}}else{out.result=r.result;out.onsuccess?.()}};
+ return out;
+}
+function imagePut(bs,blob,k,hash){
+ const shared=sharedImageKey(hash,blob.size,blob.type);
+ const r=bs.get(shared);r.onsuccess=()=>{if(!r.result)bs.put(blob,shared);else if(!(r.result instanceof Blob)||r.result.size!==blob.size||r.result.type!==blob.type){bs.transaction.abort();return}bs.put({sharedImage:shared},k)};
+}
+async function dbRead(store,k,index=false){const db=await openDb();return new Promise((ok,no)=>{const tx=db.transaction(store),s=tx.objectStore(store),r=store==='images'?imageGet(s,k):index?s.index('client').getAll(k):s.get(k);r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error||Error('Ошибка чтения оригинала'));tx.onabort=()=>no(tx.error||Error('Чтение прервано'))})}
 // Original files stay on this device. File inputs do not expose absolute Android paths.
 async function originalHash(blob){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('')}
 function localOriginalMeta(client,row,category,blob,hash){
@@ -46,11 +58,11 @@ async function saveSources(client,rows,progress=()=>{}){
    const req=ms.get(p.meta.key);
    req.onsuccess=()=>{
     if(JSON.stringify(req.result??null)!==p.prior){abort('Оригинал изменился в другой вкладке: '+p.meta.article);return}
-    const image=bs.get(p.meta.key);
+    const image=imageGet(bs,p.meta.key);
     image.onsuccess=()=>{
      if(!!image.result!==p.hadBlob){abort('Локальный файл изменился: '+p.meta.article);return}
      // Do not replace a verified existing byte-for-byte identical copy.
-     ms.put(p.meta);if(!p.hadBlob)bs.put(p.blob,p.meta.key);
+     ms.put(p.meta);if(!p.hadBlob)imagePut(bs,p.blob,p.meta.key,p.meta.sha256);
     };
    };
   }
@@ -111,7 +123,7 @@ function assertBackupCoverage(oldEntries,newEntries){
 async function sourceSnapshot(){
  const db=await openDb();return new Promise((ok,no)=>{
   const tx=db.transaction(['meta','images']),m=tx.objectStore('meta').getAll(),keys=tx.objectStore('images').getAllKeys(),b=tx.objectStore('images').getAll();
-  tx.oncomplete=()=>ok({meta:m.result,blobs:new Map(keys.result.map((k,i)=>[k,b.result[i]]))});tx.onabort=tx.onerror=()=>no(tx.error||Error('Не удалось прочитать базу оригиналов'));
+  tx.oncomplete=()=>{const raw=new Map(keys.result.map((k,i)=>[k,b.result[i]]));const blobs=new Map(Array.from(raw,([k,v])=>[k,imageAlias(v)?raw.get(v.sharedImage):v]));ok({meta:m.result,blobs,raw})};tx.onabort=tx.onerror=()=>no(tx.error||Error('Не удалось прочитать базу оригиналов'));
  });
 }
 async function backupFile(dir,name){try{return await (await dir.getFileHandle(name)).getFile()}catch(e){if(e.name==='NotFoundError')return null;throw e}}
@@ -187,7 +199,7 @@ async function restoreOriginalFolder(root,entries,progress=()=>{}){
   const abort=message=>{reason=Error(message);tx.abort()};
   for(const p of prepared){
    const req=ms.get(p.meta.key);
-   req.onsuccess=()=>{if(JSON.stringify(req.result??null)!==p.previous)return abort('Локальная база изменилась во время восстановления');const img=bs.get(p.meta.key);img.onsuccess=()=>{if(!!img.result!==p.hadBlob)return abort('Локальная база изменилась во время восстановления');ms.put(p.meta);if(!p.hadBlob)bs.put(p.blob,p.meta.key)}};
+   req.onsuccess=()=>{if(JSON.stringify(req.result??null)!==p.previous)return abort('Локальная база изменилась во время восстановления');const img=imageGet(bs,p.meta.key);img.onsuccess=()=>{if(!!img.result!==p.hadBlob)return abort('Локальная база изменилась во время восстановления');ms.put(p.meta);if(!p.hadBlob)imagePut(bs,p.blob,p.meta.key,p.meta.sha256)}};
   }
   tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(reason||tx.error||Error('Не удалось восстановить оригиналы'));
  });
@@ -379,7 +391,7 @@ function attachOriginal(c,l,row,onSaved=()=>{},onError=()=>{}){
    if(!printCategories(c).includes(cat))throw Error('Категория больше недоступна');
    const meta={...(prior||{}),key:k,client:c,article,name:l.p.name,category:cat,filename:old&&prior?.filename?prior.filename:file.name,created:prior?.created??Date.now(),size:file.size,mime:file.type,sha256:sha,lastModified:file.lastModified,storage:'local'};
    const db=await openDb();guard();
-   await new Promise((ok,no)=>{const tx=db.transaction(['meta','images'],'readwrite'),ms=tx.objectStore('meta'),bs=tx.objectStore('images'),r=ms.get(k);r.onsuccess=()=>{if(c!==ptClient()||window.backupRestoring||JSON.stringify(r.result??null)!==JSON.stringify(prior??null)){tx.abort();return}const b=bs.get(k);b.onsuccess=()=>{if(c!==ptClient()||window.backupRestoring||!!b.result!==!!old){tx.abort();return}ms.put(meta);if(!old)bs.put(file,k)}};tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Данные изменились. Повторите привязку.'))});
+   await new Promise((ok,no)=>{const tx=db.transaction(['meta','images'],'readwrite'),ms=tx.objectStore('meta'),bs=tx.objectStore('images'),r=ms.get(k);r.onsuccess=()=>{if(c!==ptClient()||window.backupRestoring||JSON.stringify(r.result??null)!==JSON.stringify(prior??null)){tx.abort();return}const b=imageGet(bs,k);b.onsuccess=()=>{if(c!==ptClient()||window.backupRestoring||!!b.result!==!!old){tx.abort();return}ms.put(meta);if(!old)imagePut(bs,file,k,sha)}};tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Данные изменились. Повторите привязку.'))});
    guard();scheduleAutoBackup();await refreshRegistry(c);setStatus('Оригинал сохранён · '+article+' · '+cat);show();await onSaved();
   }catch(e){setStatus('Не удалось привязать оригинал: '+e.message);onError(e)}
   finally{bindingOriginals.delete(k);input.disabled=false;input.value=''}
@@ -500,14 +512,14 @@ async function performPhotoBatch(c,articles,force){
 }
 async function loadPhotoEntries(c,articles,force=false){
  const ids=[...new Set(articles.map(String))],wait=[],todo=[];
- for(const a of ids){const k=photoId(c,a),job=photoJobs.get(k);
+ for(const a of ids){const k=photoId(c,a),job=photoJoimageGet(bs,k);
   if(job)wait.push([a,force?job.then(()=>loadPhotoEntries(c,[a],true)).then(m=>m.get(a)):job]);
   else todo.push(a);
  }
  if(todo.length){
   const batch=performPhotoBatch(c,todo,force).catch(e=>new Map(todo.map(a=>[a,{entry:photoEntry(c,a),error:e.message}])));
   for(const a of todo){
-   const k=photoId(c,a),job=batch.then(m=>m.get(a)).finally(()=>{if(photoJobs.get(k)===job)photoJobs.delete(k)});
+   const k=photoId(c,a),job=batch.then(m=>m.get(a)).finally(()=>{if(photoJoimageGet(bs,k)===job)photoJobs.delete(k)});
    photoJobs.set(k,job);wait.push([a,job]);
   }
  }
@@ -1382,7 +1394,7 @@ async function bulkOriginalWrite(c,l,file,cat){
   await new Promise((ok,no)=>{
    const tx=db.transaction(['meta','images'],'readwrite'),ms=tx.objectStore('meta'),bs=tx.objectStore('images');let reason;
    const abort=msg=>{reason=Error(msg);tx.abort()};
-   const r=ms.get(k);r.onsuccess=()=>{if(r.result){abort('Запись появилась в другой вкладке');return}const b=bs.get(k);b.onsuccess=()=>{try{guard()}catch(e){abort(e.message);return}if(b.result){abort('Файл появился в другой вкладке');return}ms.add(meta);bs.add(file,k)}};
+   const r=ms.get(k);r.onsuccess=()=>{if(r.result){abort('Запись появилась в другой вкладке');return}const b=imageGet(bs,k);b.onsuccess=()=>{try{guard()}catch(e){abort(e.message);return}if(b.result){abort('Файл появился в другой вкладке');return}ms.add(meta);imagePut(bs,file,k,sha)}};
    tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(reason||tx.error||Error('Не удалось записать оригинал'));
   });
   const saved=await dbRead('images',k),m=await dbRead('meta',k);
@@ -1983,10 +1995,10 @@ async function libraryReplace(c,m,file,old,guard){
    const req=ms.get(k);req.onsuccess=()=>{
     try{guard()}catch(e){abort(e.message);return}
     if(JSON.stringify(req.result)!==JSON.stringify(m)){abort('Запись оригинала изменилась в другой вкладке');return}
-    const image=bs.get(k);image.onsuccess=()=>{
+    const image=imageGet(bs,k);image.onsuccess=()=>{
      try{guard();if(currentLines(c).some(l=>l.p.offer_id===m.article&&l.done>0))throw Error('Заказ уже отмечен напечатанным')}catch(e){abort(e.message);return}
      if(!image.result||image.result.size!==old.size||image.result.type!==old.type){abort('Старый файл изменился');return}
-     bs.put(old,libraryArchiveKey(c,m.article,oldHash));bs.put(file,k);ms.put(next);
+     bs.put(old,libraryArchiveKey(c,m.article,oldHash));imagePut(bs,file,k,sha);ms.put(next);
     }
    };tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(reason||tx.error||Error('Не удалось заменить оригинал'));
   });
@@ -2040,6 +2052,48 @@ function openOriginalLibrary(){
    }
    report.textContent=['Все магазины · диагностика без изменений','Привязок: '+keys.length,'Файлов: '+(total-missing),'Уникальных: '+unique.size,'Повторов: '+(total-missing-unique.size),'Объём: '+librarySize(bytes),'Потенциальная экономия: '+librarySize(saved),'Отсутствуют: '+missing,'Несовпадение контрольной суммы: '+bad,'История версий и кэш печати не учитываются.'].join('\n');
   }catch(e){report.textContent='Ошибка анализа: '+e.message}finally{audit.disabled=false}
+ });
+ B(extra,'Оптимизировать базу',async()=>{
+  if(backupBusyLocal||!live())return;backupBusyLocal=true;
+  const report=E('p','Проверяем резервную копию всех магазинов…',top);report.style.whiteSpace='pre-wrap';
+  try{
+   const folder=backupFolder;if(!folder||await folder.requestPermission({mode:'read'})!=='granted')throw Error('Нет доступа к резервной копии');
+   const manifest=(await libraryReadManifest(folder)).entries,dir=await folder.getDirectoryHandle(backupImageDir),snap=await sourceSnapshot(),groups=new Map();
+   let n=0;
+   for(const m of snap.meta){
+    if(!live())throw Error('Операция отменена');
+    const blob=snap.blobs.get(m.key),entry=manifest.get(m.key);
+    if(!(blob instanceof Blob)||!entry)throw Error('Нет файла или копии: '+m.article);
+    const hash=await originalHash(blob);
+    if(hash!==entry.sha256||blob.size!==entry.size||(m.sha256&&m.sha256!==hash))throw Error('Несовпадение: '+m.article);
+    await unpackBackup(await backupFile(dir,entry.file),entry);
+    const id=sharedImageKey(hash,blob.size,blob.type);
+    if(!groups.has(id))groups.set(id,[]);groups.get(id).push({m,blob});
+    report.textContent='Проверено '+(++n)+' / '+snap.meta.length;
+   }
+   const plans=Array.from(groups).filter(([id,g])=>g.length>1&&g.some(p=>!imageAlias(snap.raw.get(p.m.key))));
+   if(!plans.length){report.textContent='Нет новых дубликатов для объединения';return}
+   if(!confirm('Объединить одинаковые оригиналы во всех магазинах? Привязки сохранятся.'))return;
+   if(!live()||folder!==backupFolder)throw Error('Операция отменена');
+   const db=await openDb();let saved=0;
+   await new Promise((ok,no)=>{
+    const tx=db.transaction(['meta','images'],'readwrite'),ms=tx.objectStore('meta'),bs=tx.objectStore('images');
+    let reason;const abort=msg=>{reason=Error(msg);tx.abort()};
+    for(const [id,g] of plans){
+     const existing=bs.get(id);existing.onsuccess=()=>{
+      if(existing.result&&existing.result!==snap.raw.get(id)&&(!snap.raw.has(id)||existing.result.size!==snap.raw.get(id).size||existing.result.type!==snap.raw.get(id).type))return abort('Общий файл изменился');
+      // Rewrite from verified bytes, atomically with all aliases.
+      bs.put(g[0].blob,id);let removed=0;
+      for(const p of g){const r=ms.get(p.m.key);r.onsuccess=()=>{if(JSON.stringify(r.result)!==JSON.stringify(p.m))return abort('База изменилась');const q=bs.get(p.m.key);q.onsuccess=()=>{const before=snap.raw.get(p.m.key),v=q.result;if(imageAlias(before)?v?.sharedImage!==before.sharedImage:!(v instanceof Blob)||v.size!==before.size||v.type!==before.type)return abort('Файл изменился');if(!imageAlias(before))removed+=p.blob.size;bs.put({sharedImage:id},p.m.key);saved+=!imageAlias(before)?p.blob.size:0}}}
+      if(!existing.result)saved-=g[0].blob.size;
+     };
+    }
+    tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(reason||tx.error||Error('Оптимизация отменена'));
+   });
+   const after=await sourceSnapshot();for(const [id,g] of plans)for(const p of g){const b=after.blobs.get(p.m.key);if(!b||await originalHash(b)!==id.split(':')[1])throw Error('Не пройдена итоговая проверка; используйте резервную копию')}
+   report.textContent='Оптимизация завершена. Привязок: '+after.meta.length+' · освобождено данных оригиналов: '+librarySize(saved);
+   await load();await updateStorage();
+  }catch(e){report.textContent='Ошибка оптимизации: '+e.message}finally{backupBusyLocal=false}
  });
  B(extra,'История печати',()=>libraryPrintHistoryDialog(c));
  const refreshOrders=B(extra,'Обновить заказы',async()=>{refreshOrders.disabled=true;try{await sync(true);if(live())await load()}finally{refreshOrders.disabled=false}});
