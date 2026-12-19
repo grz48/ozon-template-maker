@@ -2094,6 +2094,45 @@ function openOriginalLibrary(){
    report.textContent=['Все магазины · диагностика без изменений','Привязок: '+snap.meta.length,'Физических файлов: '+physical.size,'Уникальных: '+unique.size,'Повторов: '+(physical.size-unique.size),'Объём файлов: '+librarySize(actual),'Объём всех привязок: '+librarySize(logical),'Потенциальная экономия: '+librarySize(Math.max(0,actual-minimum)),'Отсутствуют: '+missing,'Несовпадение контрольной суммы: '+bad,'История версий и кэш печати не учитываются.'].join('\n');
   }catch(e){report.textContent='Ошибка анализа: '+e.message}finally{audit.disabled=false}
  });
+ const storageAudit=B(extra,'Управление хранилищем',async()=>{
+  storageAudit.disabled=true;
+  const report=E('p','Анализируем хранилище без удаления данных…',top);report.style.whiteSpace='pre-wrap';report.setAttribute('role','status');
+  try{
+   const snap=await sourceSnapshot(),current=new Set(snap.meta.map(m=>m.key)),used=new Set(),archive=new Set(),other=new Set();
+   const target=(k,v)=>imageAlias(v)?v.sharedImage:k;
+   for(const [k,v] of snap.raw){
+    if(current.has(k))used.add(target(k,v));
+    else if(!String(k).startsWith('@shared:')){
+     let type;try{type=JSON.parse(k)[0]}catch{}
+     (type==='original-history'?archive:other).add(target(k,v));
+    }
+   }
+   const totals=new Map(),add=(name,n)=>{const a=totals.get(name)||{bytes:0,count:0};a.bytes+=n;a.count++;totals.set(name,a)};
+   for(const [k,v] of snap.raw)if(v instanceof Blob)add(used.has(k)?'Текущие оригиналы':archive.has(k)?'Дополнительные файлы истории версий':other.has(k)?'Прочие связанные изображения':'Файлы без обнаруженной привязки',v.size);
+   const db=await smallCacheDb();
+   await new Promise((ok,no)=>{
+    const tx=db.transaction('sheets','readonly'),r=tx.objectStore('sheets').openCursor();
+    r.onsuccess=()=>{const c=r.result;if(!c)return;let type;try{type=JSON.parse(c.key)[0]}catch{}
+     const name=type==='epson-history'?'Эскизы истории Epson':type==='epson-pending-party'?'Сохранённые партии':String(type).startsWith('fbs-layout-')?'Кэш готовых листов':'Прочие записи печати';
+     const v=c.value;let bytes=v?.blob instanceof Blob?v.blob.size:0;for(const row of v?.rows||[])if(row.blob instanceof Blob)bytes+=row.blob.size;add(name,bytes);c.continue()};
+    tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Не удалось прочитать базу листов'));
+   });
+   let cacheBytes=0,cacheUnknown=0;
+   if(window.caches)for(const name of await caches.keys()){
+    if(!live())return;
+    const store=await caches.open(name);
+    for(const req of await store.keys()){
+     const res=await store.match(req);if(!res)continue;
+     if(res.type==='opaque'){cacheUnknown++;continue}
+     try{const b=await res.blob();cacheBytes+=b.size;add(name===PHOTO_STORE?'Миниатюры товаров':'Кэш сайта',b.size)}catch{cacheUnknown++}
+    }
+   }
+   let localBytes=0;for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);localBytes+=2*(k.length+(localStorage.getItem(k)||'').length)}
+   add('Настройки, заказы и журналы (оценка)',localBytes);
+   const estimate=await navigator.storage?.estimate?.(),known=[...totals.values()].reduce((n,v)=>n+v.bytes,0);
+   report.textContent=['Управление хранилищем · только диагностика',...Array.from(totals,([name,v])=>name+': '+librarySize(v.bytes)+' · записей '+v.count),'Всего измерено: '+librarySize(known),'Оценка браузера: '+(estimate?.usage!=null?librarySize(estimate.usage):'недоступна'),'Разница включает служебные данные и другие хранилища.','Непрозрачных или недоступных ответов кэша: '+cacheUnknown,'Файлы без обнаруженной привязки не считаются безопасными для удаления автоматически.','Ничего не удалено.'].join('\n');
+  }catch(e){report.textContent='Ошибка диагностики: '+e.message}finally{storageAudit.disabled=false}
+ });
  const optimize=B(extra,'Оптимизировать базу',async()=>{
   if(backupBusyLocal||!live())return;backupBusyLocal=true;optimize.disabled=true;
   const report=E('p','Проверяем резервную копию всех магазинов…',top);report.style.whiteSpace='pre-wrap';
