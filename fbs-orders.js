@@ -2070,16 +2070,34 @@ function openOriginalLibrary(){
  if(originalLibraryDialog||window.backupRestoring)return;
  const dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog';dlg.setAttribute('aria-label','База оригиналов');originalLibraryDialog=dlg;
  const top=E('div','',dlg);top.className='fbsLibraryTop';const head=E('div','',top);head.className='fbsBulkHead';E('h3','База оригиналов',head);B(head,'Закрыть ×',()=>dlg.close());
- const stats=E('p','Читаем локальную базу…',top);stats.setAttribute('role','status');
- const searchWrap=E('div','',top);searchWrap.className='fbsBulkSearch';const search=E('input','',searchWrap);search.type='text';search.placeholder='Название, артикул, номер заказа, имя файла';search.setAttribute('aria-label','Поиск оригиналов');search.autocomplete='off';const clear=B(searchWrap,'×',()=>{search.value='';render(true);search.focus()});clear.setAttribute('aria-label','Очистить поиск');clear.hidden=true;
- const filters=E('div','',top);filters.className='fbsLibraryFilters';
+ const manage=E('dialog','',document.body);manage.className='fbsLibraryDialog';manage.setAttribute('aria-label','Управление базой');
+ const manageHead=E('div','',manage);manageHead.className='fbsBulkHead';E('h3','Управление базой',manageHead);B(manageHead,'Закрыть ×',()=>manage.close());
+ const stats=E('p','Читаем локальную базу…',manage);stats.setAttribute('role','status');
+ function reportWindow(title,message,locked=false){
+  const panel=E('dialog','',document.body);panel.className='fbsLibraryDialog';panel.setAttribute('aria-label',title);
+  Object.assign(panel.style,{display:'flex',flexDirection:'column',width:'min(94vw,720px)',maxHeight:'85dvh',overflow:'hidden',boxSizing:'border-box'});
+  const header=E('div','',panel);header.className='fbsBulkHead';header.style.flexShrink='0';E('h3',title,header);
+  const close=B(header,'Закрыть ×',()=>{if(!locked)panel.close()});close.disabled=locked;
+  const body=E('div','',panel);Object.assign(body.style,{minHeight:'0',overflowY:'auto',overscrollBehavior:'contain',touchAction:'pan-y'});
+  const report=E('p',message,body);report.style.whiteSpace='pre-wrap';report.setAttribute('role','status');
+  panel.addEventListener('cancel',e=>{if(locked)e.preventDefault()});
+  panel.addEventListener('close',()=>panel.remove(),{once:true});panel.showModal();
+  return {panel,report,unlock(){locked=false;close.disabled=false}};
+ }
+ const searchWrap=E('div','',top);searchWrap.className='fbsBulkSearch';const search=E('input','',searchWrap);search.type='text';search.placeholder='Название, артикул или заказ';search.setAttribute('aria-label','Поиск оригиналов');search.autocomplete='off';const clear=B(searchWrap,'×',()=>{search.value='';render(true);search.focus()});clear.setAttribute('aria-label','Очистить поиск');clear.hidden=true;
+ const toolbar=E('div','',top);toolbar.className='fbsLibraryFilters';
+ const filterToggle=B(toolbar,'Фильтры и сортировка',()=>{filters.hidden=!filters.hidden;filterToggle.setAttribute('aria-expanded',String(!filters.hidden))});
+ filterToggle.setAttribute('aria-expanded','false');
+ B(toolbar,'Управление базой',()=>{if(live()&&!manage.open){manage.showModal();updateStorage()}});
+ const filters=E('div','',top);filters.className='fbsLibraryFilters';filters.hidden=true;
  const cat=E('select','',filters);cat.setAttribute('aria-label','Категория');E('option','Все категории',cat).value='*';
  const order=E('select','',filters);order.setAttribute('aria-label','Сортировка');for(const [v,t] of [['recent','Сначала новые'],['name','По названию'],['size','По размеру']])E('option',t,order).value=v;
- const tools=E('div','',top);tools.className='fbsLibraryFilters';const reload=B(tools,'Обновить список',load);const check=B(tools,'Проверить копию',checkBackup);
- const backupInfo=E('small','Резервная копия: не проверена',top),count=E('small','',top);
- const mismatch=E('details','',top);mismatch.hidden=true;
+ const count=E('small','',top);count.setAttribute('role','status');
+ const tools=E('div','',manage);tools.className='fbsLibraryFilters';const reload=B(tools,'Обновить список',load);const check=B(tools,'Проверить копию',checkBackup);
+ const backupInfo=E('p','Резервная копия: не проверена',manage);
+ const mismatch=E('details','',manage);mismatch.hidden=true;
  const mismatchTitle=E('summary','Несовпадения резервной копии',mismatch),mismatchRows=E('div','',mismatch);
- const supplement=B(top,'Дополнить резервную копию',async()=>{
+ const supplement=B(manage,'Дополнить резервную копию',async()=>{
   if(backupBusyLocal||!live())return;
   supplement.disabled=true;
   try{
@@ -2090,14 +2108,14 @@ function openOriginalLibrary(){
    await load();await checkBackup();
   }catch(e){backupInfo.textContent='Ошибка копирования: '+e.message}finally{supplement.disabled=false}
  });
- const storageInfo=E('small','Проверяем лимит хранилища…',top);
- const extra=E('div','',top);extra.className='fbsLibraryFilters';
+ const storageInfo=E('p','Проверяем лимит хранилища…',manage);
+ const extra=E('div','',manage);extra.className='fbsLibraryFilters';
  const audit=B(extra,'Анализ базы',async()=>{
-  audit.disabled=true;const report=E('p','Анализ всех магазинов…',top);report.style.whiteSpace='pre-wrap';report.setAttribute('role','status');
+  audit.disabled=true;const {panel,report}=reportWindow('Анализ базы','Анализ всех магазинов…');
   try{
    const snap=await sourceSnapshot(),unique=new Map(),physical=new Map();let total=0,missing=0,bad=0,logical=0;
    for(const m of snap.meta){
-    if(!live())return;
+    if(!live()||!panel.open)return;
     const b=snap.blobs.get(m.key),raw=snap.raw.get(m.key);total++;
     if(!(b instanceof Blob)||!b.size){missing++;continue}
     const h=await originalHash(b);logical+=b.size;
@@ -2112,7 +2130,7 @@ function openOriginalLibrary(){
  });
  const storageAudit=B(extra,'Управление хранилищем',async()=>{
   storageAudit.disabled=true;
-  const report=E('p','Анализируем хранилище без удаления данных…',top);report.style.whiteSpace='pre-wrap';report.setAttribute('role','status');
+  const {panel,report}=reportWindow('Управление хранилищем','Анализируем хранилище без удаления данных…');
   try{
    const snap=await sourceSnapshot(),current=new Set(snap.meta.map(m=>m.key)),used=new Set(),archive=new Set(),other=new Set();
    const target=(k,v)=>imageAlias(v)?v.sharedImage:k;
@@ -2135,7 +2153,7 @@ function openOriginalLibrary(){
    });
    let cacheBytes=0,cacheUnknown=0;
    if(window.caches)for(const name of await caches.keys()){
-    if(!live())return;
+    if(!live()||!panel.open)return;
     const store=await caches.open(name);
     for(const req of await store.keys()){
      const res=await store.match(req);if(!res)continue;
@@ -2216,7 +2234,7 @@ function openOriginalLibrary(){
  });
  const optimize=B(extra,'Оптимизировать базу',async()=>{
   if(backupBusyLocal||!live())return;backupBusyLocal=true;optimize.disabled=true;
-  const report=E('p','Проверяем резервную копию всех магазинов…',top);report.style.whiteSpace='pre-wrap';
+  const {report,unlock}=reportWindow('Оптимизация базы','Проверяем резервную копию всех магазинов…',true);
   try{
    const folder=backupFolder;if(!folder||await folder.requestPermission({mode:'read'})!=='granted')throw Error('Нет доступа к резервной копии');
    const manifest=(await libraryReadManifest(folder)).entries,dir=await folder.getDirectoryHandle(backupImageDir),snap=await sourceSnapshot(),groups=new Map();
@@ -2240,7 +2258,7 @@ function openOriginalLibrary(){
    const after=await sourceSnapshot();for(const [id,g] of plans)for(const p of g){const b=after.blobs.get(p.m.key);if(!b||await originalHash(b)!==id.split(':')[1])throw Error('Не пройдена итоговая проверка; используйте резервную копию')}
    report.textContent='Оптимизация завершена. Привязок: '+after.meta.length+' · освобождено данных оригиналов: '+librarySize(saved);
    await load();await updateStorage();
-  }catch(e){report.textContent='Ошибка оптимизации: '+e.message}finally{backupBusyLocal=false;optimize.disabled=false}
+  }catch(e){report.textContent='Ошибка оптимизации: '+e.message}finally{backupBusyLocal=false;optimize.disabled=false;unlock()}
  });
  B(extra,'История печати',()=>libraryPrintHistoryDialog(c));
  const refreshOrders=B(extra,'Обновить заказы',async()=>{refreshOrders.disabled=true;try{await sync(true);if(live())await load()}finally{refreshOrders.disabled=false}});
@@ -2249,7 +2267,7 @@ function openOriginalLibrary(){
  let entries=[],manifest=null,limit=24,seq=0,urls=[],loading=false,closed=false,backupBusyLocal=false,manifestFolder=null;
  const live=()=>!closed&&dlg.open&&c===ptClient()&&c===viewClient&&!window.backupRestoring;
  function clearUrls(){for(const url of urls)URL.revokeObjectURL(url);urls=[]}
- dlg.addEventListener('close',()=>{closed=true;seq++;clearUrls();originalLibraryDialog=null;dlg.remove()},{once:true});
+ dlg.addEventListener('close',()=>{closed=true;seq++;clearUrls();if(manage.open)manage.close();manage.remove();originalLibraryDialog=null;dlg.remove()},{once:true});
  function render(reset){
   if(reset){limit=24;dlg.scrollTop=0}const pass=++seq;clearUrls();rows.replaceChildren();clear.hidden=!search.value;
   if(!live()){count.textContent='Магазин изменился. Закройте окно.';more.hidden=true;return}
@@ -2290,8 +2308,8 @@ function openOriginalLibrary(){
    const row=E('div','',rows);row.className='fbsLibraryRow';const pic=E('img','',row);pic.className='fbsLibraryThumb';pic.alt='Оригинал…';pic.loading='lazy';pic.tabIndex=0;pic.setAttribute('role','button');pic.setAttribute('aria-label','Открыть оригинал '+m.article);
    const detail=()=>openLibraryOriginal(c,m,()=>{manifest=null;backupInfo.textContent='Данные изменились. Проверьте копию повторно.';load()});
    pic.onclick=detail;pic.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();detail()}};
-   const info=E('div','',row);info.className='fbsLibraryInfo';E('strong',m.name||m.filename||m.article,info);E('small','Артикул: '+m.article,info);E('small',m.category||'Без категории',info);E('small','Добавлен: '+time(m.created)+' · '+librarySize(m.size),info);
-   const presence=E('small','Проверяем файл…',info),print=E('small','Проверяем PNG…',info);E('small',libraryBackupState(m,manifest),info);
+   const info=E('div','',row);info.className='fbsLibraryInfo';E('strong',m.name||m.filename||m.article,info);E('small',m.article+' · '+(m.category||'Без категории'),info);
+   const presence=E('small','Проверяем файл…',info),print=E('small','Проверяем PNG…',info);if(manifest&&libraryBackupState(m,manifest)!=='Есть в реестре копии')E('small',libraryBackupState(m,manifest),info);
    B(info,'Открыть',detail);
    const related=lines.filter(l=>l.p.offer_id===m.article),r=readRules(c)[categoryKey(m.category||'')];
    const printButton=B(info,'Распечатать',()=>{if(posts.length){openLibraryPrint(c,related.map(l=>({m:l.m,r:l.r,q:l.left})),related,()=>render(false))}else openLibraryPrint(c,[{m,r:readRules(c)[categoryKey(m.category||'')],q:1}])});
@@ -2358,7 +2376,7 @@ function openOriginalLibrary(){
    backupInfo.textContent='Реестр копии от '+time(result.date)+' · совпадает '+n+' из '+entries.length+'. Проверены содержимое локальных файлов и файлы копии.';render(false);
   }catch(e){if(live()){manifest=null;manifestFolder=null;backupInfo.textContent=e.message;render(false)}}finally{backupBusyLocal=false;check.disabled=false}
  }
- search.oninput=()=>render(true);cat.onchange=order.onchange=()=>render(true);search.onkeydown=e=>{if(e.key==='Escape'&&search.value){e.preventDefault();e.stopPropagation();search.value='';render(true)}};
+ search.oninput=()=>{filters.hidden=true;filterToggle.setAttribute('aria-expanded','false');render(true)};cat.onchange=order.onchange=()=>render(true);search.onkeydown=e=>{if(e.key==='Escape'&&search.value){e.preventDefault();e.stopPropagation();search.value='';render(true)}};
  dlg.showModal();load();
 }
 async function openLibraryOriginal(c,initial,onChange){
