@@ -891,7 +891,7 @@ function epsonSheetCounts(lines,journal){
 function epsonQueueDiagnostic(c){
  const journal=epsonJournal(c),lines=currentLines(c).filter(l=>l.post.status==='awaiting_packaging'),dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog';
  E('h3','Почему заказ не в очереди?',dlg);B(dlg,'Закрыть',()=>dlg.close());
- const names={new:'Ожидает печати',accepted:'Отправлено / ожидает подтверждения',uncertain:'Статус отправки неизвестен',printed:'Напечатано'};
+ const names={new:'Ожидает печати',accepted:'Принято Epson (часть тиража)',uncertain:'Статус отправки неизвестен',printed:'Напечатано'};
  for(const l of lines){
   const state=epsonLineStatus(l,journal),row=E('div','',dlg);row.className='fbsLine';
   E('strong',l.p.offer_id+' · '+l.post.posting_number,row);
@@ -1244,7 +1244,7 @@ async function smallOpen(c,g,cut){
 
      epsonUpdate(c,saved.id,{status:'accepted',acceptedAt:Date.now(),jobId:data.jobId||null});
      if(!epsonSavedPassword()&&confirm('Запомнить пароль Epson в этой вкладке?'))try{window.appSecrets.setItem(epsonPasswordKey,password)}catch{}
-     msg.textContent='Epson принял '+g.sheets+' листов. Подтвердите физическую печать в истории Epson.';break;
+     msg.textContent='Epson принял '+g.sheets+' листов. Заказы закрыты в очереди печати автоматически. Допечатка доступна в истории.';break;
     }
    }catch(e){msg.textContent=e.message+(serverLocked?' · Проверьте историю Epson перед повторной отправкой.':'')}
    finally{serverBusy=false;server.disabled=send.disabled=b.disabled=serverLocked;if(c===viewClient)show()}
@@ -1531,8 +1531,9 @@ function showSmallQueue(){
   if(!batchPrint.isConnected||c!==viewClient)return;
   batchPrint.disabled=!!smallRun||(!saved&&(!cut||!groups.length&&!partial.length));
   if(saved){
-   const pendingCount=saved.rows.filter(row=>!saved.orderLines.filter(l=>l.m.article===row.article).every(l=>(Number(states(c)[l.key]?.printed)||0)>=l.done+l.left)).length;
-   batchPrint.textContent='Продолжить сохранённую партию Epson · '+pendingCount+' листов в незавершённых позициях';
+   const st=states(c),acceptedIds=new Set(journal.filter(j=>j.partyId===saved.id&&['accepted','printed'].includes(j.status)).flatMap(j=>j.rowIds||[]));
+   const pendingCount=saved.rows.filter(row=>{const related=saved.orderLines.filter(l=>l.m.article===row.article);return !acceptedIds.has(row.id)&&(!related.length||!related.every(l=>(Number(st[l.key]?.printed)||0)>=l.done+l.left))}).length;
+   batchPrint.textContent='Продолжить сохранённую партию Epson · '+pendingCount+' листов осталось';
    const closePrinted=B(primary,'Вся сохранённая партия уже напечатана — завершить',async()=>{
     if(libraryPrintDialog||c!==ptClient()||c!==viewClient||window.backupRestoring)return;
     if(!confirm('Все '+saved.rows.length+' листов именно этой партии уже физически напечатаны? Только её позиции будут закрыты; новые заказы останутся к печати. История Epson сохранится.'))return;
@@ -2012,7 +2013,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
   async function finishParty(){
    if(!trackEpson)return;
    reconcileParty();
-   if((await epsonPartyRead(c))?.id===partyId&&!epsonJournal(c).some(j=>!j.manual&&j.partyId===partyId&&j.totalRows>j.copies&&epsonOutstanding(c,j))&&rows.length&&cloudAccepted.size===rows.length){await smallCacheWrite(epsonPartyKey(c),{active:false});scheduleAutoBackup()}
+   if((await smallCacheRead(epsonPartyKey(c)))?.id===partyId&&!epsonJournal(c).some(j=>!j.manual&&j.partyId===partyId&&j.totalRows>j.copies&&epsonOutstanding(c,j))&&rows.length&&cloudAccepted.size===rows.length){await smallCacheWrite(epsonPartyKey(c),{active:false});scheduleAutoBackup()}
   }
   const cloudProgress=E('div','',d);cloudProgress.hidden=true;cloudProgress.setAttribute('aria-live','polite');
   function chooseCloud(batches,route){
@@ -2238,7 +2239,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
     if(!authRejected&&real&&jobs.some(j=>j.done)&&!epsonSavedPassword()&&confirm('Запомнить пароль Epson в этой вкладке?')){try{window.appSecrets.setItem(epsonPasswordKey,password)}catch{}}
     if(failures.length){status.textContent='Остановлены проблемные очереди: '+failures.join(' | ')+' · Принято '+cloudAccepted.size+'/'+rows.length+' листов. Нажмите «Продолжить печать Epson» после проверки.';return;}
     if(real)await finishParty();
-    status.textContent=(real?'Epson принял '+cloudAccepted.size+' листов. Физическую печать подтвердите отдельно в истории Epson.':'Тест пройден: '+pending.length+' листов, принтеры № '+printers.join(', ')+'. Печать не запускалась.')+(deferredArticles.length?' · Не отправлены изменённые артикулы: '+deferredArticles.join(', ')+'. Подготовьте актуальные заказы заново.':'');
+    status.textContent=(real?'Epson принял '+cloudAccepted.size+' листов. Полностью отправленные позиции закрыты автоматически. Допечатка доступна в истории.':'Тест пройден: '+pending.length+' листов, принтеры № '+printers.join(', ')+'. Печать не запускалась.')+(deferredArticles.length?' · Не отправлены изменённые артикулы: '+deferredArticles.join(', ')+'. Подготовьте актуальные заказы заново.':'');
    }catch(e){if(current?.label){current.label.textContent=current.batch[0].article+' · '+(current.batch.some(r=>cloudUncertain.has(r.id))?'Статус неизвестен':'Остановлено')+' · '+e.message}status.textContent='Остановка: '+e.message+(cloudUncertain.size?' · Есть лист с неопределённым статусом. Проверьте историю Epson перед повтором.':'')}
    finally{working=false;if(live())refreshButtons();if(c===viewClient)show()}
   }
