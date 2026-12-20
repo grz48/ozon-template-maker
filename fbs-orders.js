@@ -482,6 +482,64 @@ async function assignCategory(c,l){
   scheduleAutoBackup();await refreshRegistry(c);show();
  }catch(e){setStatus(e.message)}finally{bindingOriginals.delete(k)}
 }
+const originalBackupNotices=new Map();
+async function verifyLocalOriginal(meta){
+ const saved=await dbRead('images',meta.key),stored=await dbRead('meta',meta.key);
+ if(!(saved instanceof Blob)||saved.size!==meta.size||stored?.sha256!==meta.sha256||await originalHash(saved)!==meta.sha256)throw Error('Не подтверждена запись оригинала '+meta.article+' в браузере');
+}
+async function verifyOriginalCopies(folder,metas){
+ const manifest=await libraryReadManifest(folder),dir=await folder.getDirectoryHandle(backupImageDir);
+ for(const m of metas){
+  const entry=manifest.entries.get(m.key);
+  if(!entry||entry.sha256!==m.sha256||entry.size!==m.size)throw Error('Нет текущего оригинала в реестре копии: '+m.article);
+  await unpackBackup(await backupFile(dir,entry.file),entry);
+ }
+}
+async function confirmOriginalBackup(c,metas){
+ const guard=()=>{if(c!==ptClient()||window.backupRestoring)throw Error('Магазин изменился или идёт восстановление')};
+ guard();
+ for(const m of metas)await verifyLocalOriginal(m);
+ try{if(!await navigator.storage?.persisted?.())await navigator.storage?.persist?.()}catch{}
+ guard();
+ const dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog';
+ E('h3','Сохранение оригиналов',dlg);
+ E('p','✓ В браузере сохранено и проверено: '+metas.length,dlg);
+ const msg=E('p','Проверяем доступ к резервной папке…',dlg);msg.setAttribute('role','status');
+ const controls=E('div','',dlg);controls.className='fbsActions';
+ let running=false,result=false;
+ const save=B(controls,'Разрешить запись и сохранить',()=>attempt(true));save.className='primary';
+ const skip=B(controls,'Оставить пока только в браузере',()=>{if(!running&&confirm('Резервная копия не подтверждена. Оригиналы останутся только в браузере. Продолжить?'))dlg.close()});
+ const done=new Promise(resolve=>dlg.addEventListener('close',()=>{dlg.remove();resolve(result)},{once:true}));
+ dlg.addEventListener('cancel',e=>{e.preventDefault();if(!running)skip.click()});
+ async function attempt(gesture){
+  if(running)return;running=true;save.disabled=skip.disabled=true;
+  try{
+   guard();
+   if(!backupFolder){
+    if(!gesture){msg.textContent='Выберите папку резервной копии.';save.textContent='Выбрать папку и сохранить';return}
+    await chooseBackupFolder();
+    if(!backupFolder)throw Error('Папка не выбрана или не подтверждена. Проверьте настройки резервирования.');
+   }else if(gesture){
+    await ensureBackupPermission();
+   }else if(await backupFolder.queryPermission({mode:'readwrite'})!=='granted'){
+    msg.textContent='Нужно разрешение на запись. Нажмите кнопку ниже и подтвердите доступ.';return;
+   }
+   guard();const folder=backupFolder;
+   msg.textContent='Записываем резервную копию. Не закрывайте страницу.';
+   if(!await writeAutoBackup(true,true))throw Error('Запись копии не подтверждена');
+   guard();if(folder!==backupFolder)throw Error('Папка изменилась');
+   msg.textContent='Проверяем файлы в резервной папке…';
+   await verifyOriginalCopies(folder,metas);guard();
+   if(folder!==backupFolder)throw Error('Папка изменилась');
+   result=true;dlg.close();
+  }catch(e){msg.textContent='Оригиналы сохранены в браузере, но копия не подтверждена: '+e.message;save.textContent='Повторить сохранение копии'}
+  finally{running=false;save.disabled=skip.disabled=false}
+ }
+ dlg.showModal();void attempt(false);
+ const backed=await done;
+ const notice=backed?'✓ Оригиналы сохранены в браузере и проверены в резервной копии: '+metas.length:'⚠ '+metas.length+' оригиналов сохранены в браузере, резервная копия не подтверждена. Используйте «Дополнить резервную копию».';
+ originalBackupNotices.set(c,notice);return backed;
+}
 function attachOriginal(c,l,row,onSaved=()=>{},onError=()=>{}){
  const input=E('input','',row);input.type='file';input.accept='image/*';
  input.onchange=async()=>{
@@ -507,7 +565,7 @@ function attachOriginal(c,l,row,onSaved=()=>{},onError=()=>{}){
    const meta={...(prior||{}),key:k,client:c,article,name:l.p.name,category:cat,filename:old&&prior?.filename?prior.filename:file.name,created:prior?.created??Date.now(),size:file.size,mime:file.type,sha256:sha,lastModified:file.lastModified,storage:'local'};
    const db=await openDb();guard();
    await new Promise((ok,no)=>{const tx=db.transaction(['meta','images'],'readwrite'),ms=tx.objectStore('meta'),bs=tx.objectStore('images'),r=ms.get(k);r.onsuccess=()=>{if(c!==ptClient()||window.backupRestoring||JSON.stringify(r.result??null)!==JSON.stringify(prior??null)){tx.abort();return}const b=imageGet(bs,k);b.onsuccess=()=>{if(c!==ptClient()||window.backupRestoring||!!b.result!==!!old){tx.abort();return}ms.put(meta);if(!old)imagePut(bs,file,k,sha)}};tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Данные изменились. Повторите привязку.'))});
-   guard();scheduleAutoBackup();await refreshRegistry(c);setStatus('Оригинал сохранён · '+article+' · '+cat);show();await onSaved();
+   guard();await confirmOriginalBackup(c,[meta]);guard();await refreshRegistry(c);show();setStatus(originalBackupNotices.get(c)+' · '+article);await onSaved();
   }catch(e){setStatus('Не удалось привязать оригинал: '+e.message);onError(e)}
   finally{bindingOriginals.delete(k);input.disabled=false;input.value=''}
  };
@@ -1693,22 +1751,22 @@ function openBulkOriginals(c){
   if(saving||!live())return;
   const todo=rows.filter(r=>!r.saved),issues=bulkOriginalCheck(todo),selected=todo.filter((r,j)=>!issues[j]);
   if(!selected.length||!confirm('Сохранить '+selected.length+' проверенных связей? Остальные останутся в списке. Проверьте соответствие эскизов товарам Ozon.'))return;
-  saving=true;update();let done=0,errors=[];
+  saving=true;update();let done=0,errors=[],savedMetas=[],backed=false;
   try{
    for(const r of selected){
     if(!live())break;
     status.textContent='Сохранение '+(done+errors.length+1)+' / '+selected.length+' · '+r.article;
     try{
      const g=bulkOriginalTargets(currentLines(c)).find(g=>g.article===r.article);if(!g)throw Error('Товар больше не требует привязки');
-     const meta=await bulkOriginalWrite(c,g.items[0],r.file,r.category);r.saved=true;done++;
+     const meta=await bulkOriginalWrite(c,g.items[0],r.file,r.category);r.saved=true;done++;savedMetas.push(meta);
      if(live())registry.set(meta.article,meta);
      r.note.textContent='Сохранено';r.note.dataset.ready='true';r.articleSelect.disabled=r.catSelect.disabled=r.remove.disabled=true;
     }catch(e){errors.push(r.article+': '+e.message);r.error=e.message;r.note.textContent=e.message}
    }
   }finally{
-   if(done){try{scheduleAutoBackup()}catch(e){errors.push('Резервная копия: '+e.message)}}
+   if(done){try{backed=await confirmOriginalBackup(c,savedMetas)}catch(e){errors.push('Резервная копия: '+e.message)}}
    if(live()){try{await refreshRegistry(c);show()}catch(e){errors.push('Обновление списка: '+e.message)}}
-   status.textContent='Сохранено '+done+' из '+selected.length+(errors.length?' · Ошибки: '+errors.join('; '):' · Очередь печати пересчитана. Проверьте резервное копирование.');
+   status.textContent='Сохранено '+done+' из '+selected.length+(backed?' · Резервная копия подтверждена':done?' · Копия не подтверждена':'')+(errors.length?' · Ошибки: '+errors.join('; '):' · Очередь печати пересчитана.');
    if(!live())status.textContent+=' · Магазин изменился; закройте окно.';
    saving=false;update();
   }
@@ -2334,7 +2392,7 @@ async function libraryReplace(c,m,file,old,guard){
   });
   const saved=await dbRead('images',k),previous=await dbRead('images',libraryArchiveKey(c,m.article,oldHash));
   if(!saved||!previous||await originalHash(saved)!==sha||await originalHash(previous)!==oldHash)throw Error('Не удалось подтвердить замену; проверьте реестр');
-  try{scheduleAutoBackup()}catch{}return next;
+  await confirmOriginalBackup(c,[next]);return next;
  }finally{libraryWriting=false;bindingOriginals.delete(k)}
 }
 function openOriginalLibrary(){
@@ -2366,6 +2424,7 @@ function openOriginalLibrary(){
  const cat=E('select','',filters);cat.setAttribute('aria-label','Категория');E('option','Все категории',cat).value='*';
  const order=E('select','',filters);order.setAttribute('aria-label','Сортировка');for(const [v,t] of [['recent','Сначала новые'],['name','По названию'],['size','По размеру']])E('option',t,order).value=v;
  const count=E('small','Читаем оригиналы…',top);count.setAttribute('role','status');
+ const saveNotice=E('small',originalBackupNotices.get(c)||'',top);saveNotice.setAttribute('role','status');
  const tools=E('div','',manage);tools.className='fbsLibraryFilters';const reload=B(tools,'Обновить список',load);const check=B(tools,'Проверить копию',checkBackup);
  const backupInfo=E('p','Резервная копия: не проверена',manage);
  const mismatch=E('details','',manage);mismatch.hidden=true;
@@ -2567,12 +2626,13 @@ function openOriginalLibrary(){
     E('small',l.p.offer_id+' · '+(!l.m?'Нет оригинала':'Нет правила печати или неверное количество'),box);
     if(!l.m){
      const note=E('small','Выберите исходное изображение с телефона.',box);
-     attachOriginal(c,l,box,async()=>{if(live()){await load();}},e=>{note.textContent='Ошибка: '+e.message});
+     attachOriginal(c,l,box,async()=>{if(live()){manifest=null;backupInfo.textContent='База изменилась. Проверьте копию.';await load();}},e=>{note.textContent='Ошибка: '+e.message});
      const input=box.querySelector('input[type=file]');input.hidden=true;
      const add=B(box,'Добавить оригинал',()=>{if(live()&&!input.disabled)input.click()});add.className='primary';
     }
    }
   }
+  saveNotice.textContent=originalBackupNotices.get(c)||'';
   count.textContent='Найдено: '+found.length+' из '+entries.length+(found.length>limit?' · показано '+limit:'');
   filterToggle.textContent='Фильтры'+(cat.value!=='*'||order.value!=='recent'?' · выбраны':'');
   stats.textContent=entries.length+' оригиналов · '+librarySize(entries.reduce((n,m)=>n+(Number(m.size)||0),0))+' по привязкам (фактический объём — в анализе базы)';
@@ -2647,7 +2707,7 @@ function openOriginalLibrary(){
    mismatchRows.replaceChildren();mismatch.hidden=!differences.length;mismatchTitle.textContent='Несовпадения: '+differences.length;
    for(const m of differences){const row=E('div','',mismatchRows);row.className='fbsLine';E('strong',m.article+' · '+(m.name||m.filename),row);E('small',result.entries.has(m.key)?'Файл копии не подтверждён: содержимое отличается, отсутствует или повреждено':'Нет записи в реестре',row);}
    mismatch.open=!!differences.length;
-   backupInfo.textContent='Реестр копии от '+time(result.date)+' · совпадает '+n+' из '+entries.length+'. Проверены содержимое локальных файлов и файлы копии.';render(false);
+   backupInfo.textContent='Реестр копии от '+time(result.date)+' · подтверждено '+n+' из '+entries.length+' · без подтверждённой копии: '+(entries.length-n)+'. Проверены содержимое локальных файлов и файлы копии.';originalBackupNotices.set(c,'Копия проверена: '+n+' / '+entries.length+' · без подтверждения: '+(entries.length-n));render(false);
   }catch(e){if(live()){manifest=null;manifestFolder=null;backupInfo.textContent=e.message;render(false)}}finally{backupBusyLocal=false;check.disabled=false}
  }
  let filterTimer;const delayedFilter=()=>{clearTimeout(filterTimer);filterTimer=setTimeout(()=>{if(search.isConnected)render(true)},180)};
