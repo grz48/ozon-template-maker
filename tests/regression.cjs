@@ -282,3 +282,12 @@ test('an uncertain stock write at zero needs a manual warehouse check',async()=>
  const {run}=fixture();
  await run("(async()=>{const row={article:'ABC',stock:{warehouse:77,qty:5,writePending:true}};let writes=0;catalogApi=async()=>writes++;ptReadWarehouseStock=async()=>({value:0,free:0});await assert.rejects(ptApplyStock({client:'42',key:'demo'},22,row,{textContent:''}),/Нет подтверждения/);assert.equal(writes,0);assert.ok(row.stock.zeroSeen)})()");
 });
+test('manual rename requires a usable matching product and explicit approval',()=>{
+ const {env}=fixture();
+ const item={article:'101',model:'Old'},phase={productId:42},state={id:42,state:'ok',usable:true};
+ let prompts=0;env.confirm=()=>{prompts++;return false};
+ const review=(s=state,name='New',manual=true)=>env.ptReviewModel(item,phase,s,name,manual);
+ review(state,'New',false);review({...state,id:43});review({...state,state:'pending'});review(state,' ');
+ assert.equal(prompts,0);review();assert.equal(prompts,1);assert.equal(item.model,'Old');
+ env.confirm=()=>true;review();assert.equal(item.model,'New');assert.equal(item.originalModel,'Old');
+});
