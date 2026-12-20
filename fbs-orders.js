@@ -2144,47 +2144,59 @@ function openOriginalLibrary(){
   const body=E('div','',panel);Object.assign(body.style,{flex:'1 1 0',minHeight:'0',overflowY:'auto',overscrollBehavior:'contain',touchAction:'pan-y'});
   panel.addEventListener('close',()=>panel.remove(),{once:true});
   panel.showModal();
-  try{
-   const db=await smallCacheDb(),records=[];
-   await new Promise((ok,no)=>{
-    const tx=db.transaction('sheets','readonly'),r=tx.objectStore('sheets').openCursor();
-    r.onsuccess=()=>{const c=r.result;if(!c)return;let parts;try{parts=JSON.parse(c.key)}catch{}if(!Array.isArray(parts))parts=[];
-     const v=c.value;let bytes=v?.blob instanceof Blob?v.blob.size:0;for(const row of Array.isArray(v?.rows)?v.rows:[])if(row.blob instanceof Blob)bytes+=row.blob.size;
-     const type=typeof parts[0]==='string'?parts[0]:'Неизвестный ключ';
-     records.push({type,article:typeof parts[2]==='string'&&/^\d+$/.test(parts[2])?parts[2]:'',bytes,at:Number(v?.at)||0,fields:Object.keys(v||{}).join(', ')});c.continue()};
-    tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Ошибка чтения'));
-   });
-   if(!live()||!panel.isConnected)return;
-   const eligible=(key,v,kind)=>{
-    let p;try{p=JSON.parse(key)}catch{return false}
-    if(!Array.isArray(p)||!v||!smallValidCache(v,v.hash,v.engine)||typeof v.engine!=='string'||!v.engine||!Number.isFinite(v.at)||v.at<=0)return false;
-    if(Object.keys(v).some(k=>!['hash','engine','blob','sheetSha','at'].includes(k)))return false;
-    return kind==='legacy'?/^\d+$/.test(String(p[0]))&&p.length>=3&&v.at<Date.now()-7*86400000:p[0]==='fbs-layout-v3'&&p.length===6;
-   };
-   const scan=async(kind,remove=false)=>new Promise((ok,no)=>{
-    const tx=db.transaction('sheets',remove?'readwrite':'readonly'),store=tx.objectStore('sheets'),r=store.openCursor(),keys=[];let bytes=0,active=false;
-    r.onsuccess=()=>{const c=r.result;if(c){let p;try{p=JSON.parse(c.key)}catch{}if(p?.[0]==='epson-pending-party'&&c.value?.active)active=true;
-     if(eligible(c.key,c.value,kind)){keys.push(c.key);bytes+=c.value.blob.size}c.continue();return}
-     if(remove){if(active||libraryPrintDialog||epsonHistoryOpen||window.backupRestoring){tx.abort();return}for(const k of keys)store.delete(k)}
+  const eligible=(key,v,kind)=>{
+   let p;try{p=JSON.parse(key)}catch{return false}
+   if(!Array.isArray(p)||!v||!smallValidCache(v,v.hash,v.engine)||!/^([a-f0-9]{64})$/.test(v.hash)||typeof v.engine!=='string'||!v.engine||!Number.isFinite(v.at)||v.at<=0)return false;
+   if(Object.keys(v).some(k=>!['hash','engine','blob','sheetSha','at'].includes(k)))return false;
+   const old=p.length===4&&/^\d+$/.test(String(p[0]))&&typeof p[1]==='string'&&['white','black'].includes(p[2])&&[300,360,400,600].includes(p[3]);
+   const versioned=p.length===6&&typeof p[1]==='string'&&typeof p[2]==='string'&&['white','black'].includes(p[3])&&[300,360,400,600].includes(p[4])&&typeof p[5]==='string';
+   return kind==='legacy'?old||(versioned&&p[0]==='fbs-layout-v2'):versioned&&p[0]==='fbs-layout-v3';
+  };
+  let cleaning=false;
+  const blocked=()=>libraryPrintDialog||epsonHistoryOpen||smallRun||smallTestDialog||smallAutoScanning||window.backupRestoring;
+  async function scan(kind,remove=false,approved=null){
+   const db=await smallCacheDb();
+   return new Promise((ok,no)=>{
+    const tx=db.transaction('sheets',remove?'readwrite':'readonly'),store=tx.objectStore('sheets'),r=store.openCursor(),keys=[],records=[];let bytes=0,active=false;
+    r.onsuccess=()=>{const c=r.result;if(c){
+     let p;try{p=JSON.parse(c.key)}catch{}if(!Array.isArray(p))p=[];
+     const v=c.value;if(p[0]==='epson-pending-party'&&v?.active)active=true;
+     let size=v?.blob instanceof Blob?v.blob.size:0;for(const row of Array.isArray(v?.rows)?v.rows:[])if(row.blob instanceof Blob)size+=row.blob.size;
+     const legacy=eligible(c.key,v,'legacy'),current=eligible(c.key,v,'current');
+     records.push({type:legacy?'Устаревший кеш PNG':current?'Готовые листы v3':String(p[0]??'Неизвестный ключ'),article:legacy&&p.length===4?p[1]:typeof p[2]==='string'&&/^\d+$/.test(p[2])?p[2]:'',bytes:size,at:Number(v?.at)||0,fields:Object.keys(v||{}).join(', ')});
+     if(kind&&eligible(c.key,v,kind)){keys.push([c.key,v.sheetSha,v.at,v.blob.size]);bytes+=v.blob.size}c.continue();return}
+     if(remove){if(active||blocked()||!live()||!panel.open||JSON.stringify(keys)!==JSON.stringify(approved)){tx.abort();return}for(const [k] of keys)store.delete(k)}
     };
-    tx.oncomplete=()=>ok({count:keys.length,bytes,active});tx.onabort=tx.onerror=()=>no(tx.error||Error('Очистка отменена: активная партия или операция печати'));
+    tx.oncomplete=()=>ok({count:keys.length,bytes,active,keys,records});tx.onabort=tx.onerror=()=>no(tx.error||Error('Очистка отменена: данные изменились или идёт подготовка печати. Повторите после её завершения.'));
    });
-   for(const [kind,label] of [['legacy','Старый кеш PNG (старше 7 дней)'],['current','Кеш готовых листов']]){
-    const preview=await scan(kind);if(!panel.isConnected)return;
+  }
+  async function refreshReport(note=''){
+   const data=await scan(null);if(!live()||!panel.open)return;
+   body.replaceChildren();
+   const records=data.records,groups=new Map();
+   status.textContent=(note?note+' · ':'')+'Записей: '+records.length+' · '+librarySize(records.reduce((n,r)=>n+r.bytes,0));
+   for(const [kind,label] of [['legacy','Очистить весь устаревший кеш PNG'],['current','Очистить текущий кеш листов']]){
+    const preview=await scan(kind);if(!panel.open)return;
     const btn=B(body,label+' · '+librarySize(preview.bytes)+' · '+preview.count,async()=>{
-     btn.disabled=true;try{const p=await scan(kind);if(p.active)throw Error('Сначала завершите сохранённые партии печати');if(!p.count){status.textContent='Нет подходящих записей';return}
-      if(!confirm('Удалить '+p.count+' записей кеша ('+librarySize(p.bytes)+')? Листы потребуется сформировать заново. История Epson и оригиналы не удаляются.'))return;
-      const result=await scan(kind,true);status.textContent='Удалено записей кеша: '+result.count+' · '+librarySize(result.bytes)+'. Закройте и откройте отчёт для обновления.';btn.textContent=label+' · очищено';
-     }catch(e){status.textContent=e.message}finally{btn.disabled=false}
-    });btn.disabled=!preview.count;
+     if(cleaning)return;cleaning=true;btn.disabled=true;
+     try{
+      if(blocked())throw Error('Дождитесь окончания подготовки печати');
+      const p=await scan(kind);if(p.active)throw Error('Сначала завершите сохранённые партии печати');
+      if(!p.count){await refreshReport('Нет подходящих записей');return}
+      if(!confirm('Удалить '+p.count+' записей кеша ('+librarySize(p.bytes)+')? Оригиналы, история Epson и заказы сохраняются.'))return;
+      const result=await scan(kind,true,p.keys);
+      await refreshReport('Удалено '+result.count+' · '+librarySize(result.bytes));await updateStorage();showSmallQueue();
+     }catch(e){status.textContent=e.message}finally{cleaning=false;if(btn.isConnected)btn.disabled=false}
+    });btn.disabled=!preview.count||preview.active;
    }
-   const groups=new Map();for(const r of records){if(!groups.has(r.type))groups.set(r.type,[]);groups.get(r.type).push(r)}
-   status.textContent='Записей: '+records.length+' · '+librarySize(records.reduce((n,r)=>n+r.bytes,0))+' · ничего не удалено';
+   for(const r of records){if(!groups.has(r.type))groups.set(r.type,[]);groups.get(r.type).push(r)}
    for(const [type,rows] of [...groups].sort((a,b)=>b[1].reduce((n,r)=>n+r.bytes,0)-a[1].reduce((n,r)=>n+r.bytes,0))){
     const d=E('details','',body);E('summary',type+' · '+rows.length+' · '+librarySize(rows.reduce((n,r)=>n+r.bytes,0)),d);
     for(const r of rows.sort((a,b)=>b.bytes-a.bytes))E('p',[r.article?'Артикул '+r.article:'Запись',librarySize(r.bytes),r.at?new Date(r.at).toLocaleString():'Дата не сохранена','Поля: '+r.fields].join(' · '),d);
    }
-  }catch(e){status.textContent='Ошибка диагностики: '+e.message}finally{printAudit.disabled=false}
+  }
+  try{await refreshReport('Ничего не удалено')}catch(e){status.textContent='Ошибка диагностики: '+e.message}finally{printAudit.disabled=false}
+
  });
  const optimize=B(extra,'Оптимизировать базу',async()=>{
   if(backupBusyLocal||!live())return;backupBusyLocal=true;optimize.disabled=true;
