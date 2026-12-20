@@ -487,14 +487,83 @@ async function verifyLocalOriginal(meta){
  const saved=await dbRead('images',meta.key),stored=await dbRead('meta',meta.key);
  if(!(saved instanceof Blob)||saved.size!==meta.size||stored?.sha256!==meta.sha256||await originalHash(saved)!==meta.sha256)throw Error('Не подтверждена запись оригинала '+meta.article+' в браузере');
 }
-async function verifyOriginalCopies(folder,metas){
- const manifest=await libraryReadManifest(folder),dir=await folder.getDirectoryHandle(backupImageDir);
- for(const m of metas){
-  const entry=manifest.entries.get(m.key);
-  if(!entry||entry.sha256!==m.sha256||entry.size!==m.size)throw Error('Нет текущего оригинала в реестре копии: '+m.article);
-  await unpackBackup(await backupFile(dir,entry.file),entry);
- }
+// Incremental registry: one small verified record per article, independent of the full snapshot.
+const originalDeltaDir='OzonOriginalIndex';
+const originalDeltaName=async k=>await originalHash(new Blob([k]))+'.json';
+function readDeltaRecord(raw){
+ if(raw?.format!=='ozon-original-delta'||raw.version!==1||!Number.isFinite(Date.parse(raw.date)))throw Error('Повреждена запись дополнения оригиналов');
+ validateBackupEntries([raw.entry]);return raw;
 }
+function mergeOriginalEntry(base,delta,capturedAt){
+ const next=delta.entry;if(!base)return next;
+ if(base.sha256===next.sha256)return Date.parse(delta.date)>capturedAt?next:base;
+ if((base.previousHashes||[]).includes(next.sha256))return base;
+ if((next.previousHashes||[]).includes(base.sha256))return next;
+ throw Error('Несовместимые версии оригинала '+next.article+' в резервной копии');
+}
+async function mergeOriginalDeltas(folder,raw){
+ let dir;try{dir=await folder.getDirectoryHandle(originalDeltaDir)}catch(e){if(e.name==='NotFoundError')return raw;throw e}
+ if(!raw||raw.format!=='ozon-backup'||![2,3].includes(raw.version))throw Error('Нужна основная резервная копия для дополнений оригиналов');
+ const entries=(validateBackupEntries(raw.fbsOriginals),new Map(raw.fbsOriginals.map(m=>[m.key,m])));
+ const captured=Date.parse(raw.originalsCapturedAt||raw.date)||0;
+ for await(const [name,handle] of dir.entries()){
+  if(handle.kind!=='file'||!/^([a-f0-9]{64})\.json$/.test(name))continue;
+  const d=readDeltaRecord(JSON.parse(await (await handle.getFile()).text()));
+  if(name!==await originalDeltaName(d.entry.key))throw Error('Имя дополнения не соответствует артикулу '+d.entry.article);
+  entries.set(d.entry.key,mergeOriginalEntry(entries.get(d.entry.key),d,captured));
+ }
+ return {...raw,fbsOriginals:[...entries.values()]};
+}
+window.fbsMergeOriginalDeltas=mergeOriginalDeltas;
+const deltaBaseCache=new WeakMap();
+async function originalBaseIndex(folder){
+ const file=await (await folder.getFileHandle('ozon-backup.json')).getFile(),cached=deltaBaseCache.get(folder);
+ if(cached&&cached.size===file.size&&cached.modified===file.lastModified)return cached;
+ const raw=JSON.parse(await file.text());
+ if(raw?.format!=='ozon-backup'||![2,3].includes(raw.version))throw Error('Сначала создайте полную копию в папке');
+ validateBackupEntries(raw.fbsOriginals);
+ const result={size:file.size,modified:file.lastModified,captured:Date.parse(raw.originalsCapturedAt||raw.date)||0,entries:new Map(raw.fbsOriginals.map(m=>[m.key,m]))};
+ deltaBaseCache.set(folder,result);return result;
+}
+async function backupOriginalChanges(folder,metas,progress=()=>{},locked=false){
+ if(!locked&&navigator.locks?.request)return navigator.locks.request('ozon-original-delta',()=>backupOriginalChanges(folder,metas,progress,true));
+ const guard=()=>{if(folder!==backupFolder||window.backupRestoring)throw Error('Папка резервирования изменилась или идёт восстановление')};
+ guard();if(await folder.queryPermission({mode:'readwrite'})!=='granted')throw Error('Нет разрешения на запись');
+ const base=await originalBaseIndex(folder),dir=await folder.getDirectoryHandle(backupImageDir,{create:true}),index=await folder.getDirectoryHandle(originalDeltaDir,{create:true});
+ async function store(entry,blob){
+  guard();let file=await backupFile(dir,entry.file);
+  if(!file){
+   if(!blob||blob.size!==entry.size||await originalHash(blob)!==entry.sha256)throw Error('Нет корректного оригинала '+entry.article);
+   await backupWriteFile(dir,entry.file,packBackup(blob));file=await backupFile(dir,entry.file);
+  }
+  await unpackBackup(file,entry);
+ }
+ let n=0;
+ for(const m of metas){
+  guard();await verifyLocalOriginal(m);
+  const current=await dbRead('meta',m.key),blob=await dbRead('images',m.key);
+  if(current?.sha256!==m.sha256)throw Error('Оригинал изменился '+m.article);
+  const entry=backupEntry(current,blob,m.sha256),name=await originalDeltaName(m.key);
+  const previousFile=await backupFile(index,name);
+  const previous=previousFile?readDeltaRecord(JSON.parse(await previousFile.text())):null;
+  if(previous&&previous.entry.key!==m.key)throw Error('Запись дополнения принадлежит другому артикулу');
+  const effective=previous?mergeOriginalEntry(base.entries.get(m.key),previous,base.captured):base.entries.get(m.key);
+  if(effective&&effective.sha256!==entry.sha256&&!(entry.previousHashes||[]).includes(effective.sha256))throw Error('В копии есть другая версия оригинала '+m.article);
+  for(const p of priorVersions(entry)){
+   const a=priorEntry(entry,p);let old=await dbRead('images',libraryArchiveKey(entry.client,entry.article,p.sha256));
+   if(!old&&!await backupFile(dir,a.file)){const legacy=legacyBackupName(p);old=await unpackBackup(await backupFile(dir,legacy),{...a,file:legacy})}
+   await store(a,old);
+  }
+  await store(entry,blob);guard();
+  const record={format:'ozon-original-delta',version:1,date:new Date().toISOString(),entry};
+  await backupWriteFile(index,name,new Blob([JSON.stringify(record)],{type:'application/json'}));
+  const check=readDeltaRecord(JSON.parse(await (await backupFile(index,name)).text()));
+  if(JSON.stringify(check)!==JSON.stringify(record))throw Error('Не подтверждена запись дополнения '+m.article);
+  progress(++n,metas.length);
+ }
+ guard();return true;
+}
+window.fbsBackupOriginalChanges=backupOriginalChanges;
 async function confirmOriginalBackup(c,metas){
  const guard=()=>{if(c!==ptClient()||window.backupRestoring)throw Error('Магазин изменился или идёт восстановление')};
  guard();
@@ -525,11 +594,10 @@ async function confirmOriginalBackup(c,metas){
     msg.textContent='Нужно разрешение на запись. Нажмите кнопку ниже и подтвердите доступ.';return;
    }
    guard();const folder=backupFolder;
-   msg.textContent='Записываем резервную копию. Не закрывайте страницу.';
-   if(!await writeAutoBackup(true,true))throw Error('Запись копии не подтверждена');
-   guard();if(folder!==backupFolder)throw Error('Папка изменилась');
-   msg.textContent='Проверяем файлы в резервной папке…';
-   await verifyOriginalCopies(folder,metas);guard();
+   msg.textContent='Сохраняем только новые или изменённые оригиналы: 0 / '+metas.length;
+   await backupOriginalChanges(folder,metas,(n,total)=>{msg.textContent='Сохранено и проверено: '+n+' / '+total});guard();
+   if(folder!==backupFolder)throw Error('Папка изменилась');
+   $('backupStatus').textContent='Дополнение копии сохранено и проверено: '+metas.length+' оригиналов · '+folder.name;
    if(folder!==backupFolder)throw Error('Папка изменилась');
    result=true;dlg.close();
   }catch(e){msg.textContent='Оригиналы сохранены в браузере, но копия не подтверждена: '+e.message;save.textContent='Повторить сохранение копии'}
