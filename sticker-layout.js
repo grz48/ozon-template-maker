@@ -427,19 +427,20 @@ function addStickerServer(item,r){
   if(busy||button.disabled||!results.includes(r))return;
   const printer=window.epsonChoosePrinter('labels_a4');if(!printer)return;const raw=prompt('Количество копий А4 (принтер №'+printer+', самоклейка)','1');if(raw===null||!/^\d+$/.test(raw))return;const copies=Number(raw);if(!Number.isSafeInteger(copies)||copies<1||copies>50){status.textContent='Введите от 1 до 50 копий.';return}
   if(!confirm('Отправить '+copies+' копий на принтер №'+printer+'?'))return;
-  let password=localStorage.getItem('epsonWorkerLocalPassword')||prompt('Пароль администратора Worker');if(!password)return;
+  let password=window.appSecrets.getItem('epsonWorkerLocalPassword')||prompt('Пароль администратора Worker');if(!password)return;
   button.disabled=true;let uncertain=false;
   try{
    status.textContent='Подготовка файла…';const bitmap=await createImageBitmap(r.blob),canvas=document.createElement('canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;let jpeg;
    try{const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0);for(const q of [.98,.95,.92,.88,.84,.8,.75,.7]){jpeg=await new Promise(ok=>canvas.toBlob(ok,'image/jpeg',q));if(jpeg&&jpeg.size<=4000000)break}if(!jpeg||jpeg.size>4000000)throw Error('JPEG превышает 4 МБ без уменьшения разрешения')}finally{bitmap.close();canvas.width=canvas.height=1}
    const form=new FormData();form.append('file',jpeg,'sheet.jpg');form.append('productKind','labels_a4');form.append('copies',String(copies));form.append('postingNumber','MANUAL '+Date.now());form.append('offerId',r.name.slice(0,150));form.append('dryRun','false');
    for(;;){
+   form.set('requestId',crypto.randomUUID());
     if(!results.includes(r)||!item.isConnected)throw Error('Лист изменился');
     await window.epsonVerifyRoute(form,'labels_a4',printer,password);if(!results.includes(r)||!item.isConnected)throw Error('Лист изменился');
     status.textContent='Отправляем '+copies+' копий…';uncertain=true;
     const response=await fetch('https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/print',{method:'POST',headers:{Authorization:'Basic '+btoa('admin:'+password)},body:form,redirect:'error'});const body=await response.text();
-    if(response.status===401&&body.trim()==='Login required'){uncertain=false;if(localStorage.getItem('epsonWorkerLocalPassword')===password)localStorage.removeItem('epsonWorkerLocalPassword');password=prompt('Пароль отклонён. Введите новый пароль');if(!password)throw Error('Авторизация отменена');continue}
-    if(!response.ok||JSON.parse(body).status!=='submitted')throw Error('Worker HTTP '+response.status+' · '+body.slice(0,160));
+    if(response.status===401&&body.trim()==='Login required'){uncertain=false;if(window.appSecrets.getItem('epsonWorkerLocalPassword')===password)window.appSecrets.removeItem('epsonWorkerLocalPassword');password=prompt('Пароль отклонён. Введите новый пароль');if(!password)throw Error('Авторизация отменена');continue}
+    window.validateEpsonReply(response,JSON.parse(body),printer,true,form.get('requestId'));
     uncertain=false;status.textContent='Epson принял '+copies+' копий. Физическую печать проверьте на принтере.';button.textContent='Напечатать повторно через сервер';break;
    }
   }catch(e){status.textContent=e.message+(uncertain?' · Проверьте историю Epson перед повтором.':'')}

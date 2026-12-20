@@ -5,7 +5,7 @@ const root='https://cloud-api.yandex.net/v1/disk/',dir='app:/OzonTemplateMaker',
 let indexBusy=false,indexBoot=Promise.resolve(),syncTimer=null;
 let dirty=false,busy=false,lastSavedSignature=localStorage.getItem('ydNamesBackupSignature')||'',lastOk=Number(localStorage.getItem('ydNamesBackupAt')||0),lastChange=Number(localStorage.getItem('ydNamesChangedAt')||0),firstNotice=!lastOk;
 const $id=id=>document.getElementById(id);
-const token=()=>localStorage.getItem('ydOAuth')||'';
+const token=()=>window.appSecrets.getItem('ydOAuth')||'';
 function ui(message,error=false){const x=$id('ydNamesBackupStatus');if(x){x.textContent=message;x.style.color=error?'#ff9c9c':'';}}
 function stamp(t){return t?new Date(t).toLocaleString('ru-RU'):'никогда';}
 function state(){if(!token())return ui('Яндекс Диск не подключён. Сохраните OAuth-токен в настройках.');if(busy)return ui('Яндекс Диск: сохраняем…');if(dirty||lastChange>lastOk)return ui('Яндекс Диск: есть несохранённые изменения. Последняя копия: '+stamp(lastOk));ui(lastOk?'Яндекс Диск: сохранено '+stamp(lastOk):'Яндекс Диск: копия ещё не создана');}
@@ -57,23 +57,52 @@ async function listNameIndex(){
   }
   return {names,invalid};
 }
-async function putIndexName(key,title){
+async function putIndexName(key,title,expected){
   if(!validNameKey(key)||typeof title!=='string'||!title.trim())throw Error('Неверный ключ или название');
   if(JSON.stringify({title}).length>1000)throw Error('Слишком длинное название для метаданных Яндекс Диска');
   const path=indexPath(key);
   try{await api('resources?path='+encodeURIComponent(path),'PUT')}catch(e){if(e.status!==409)throw e;}
   const existing=await api('resources?path='+encodeURIComponent(path)+'&fields=custom_properties');
   const previous=existing.custom_properties?.title;
-  if(typeof previous==='string'&&previous.trim()&&previous!==title)return false;
+  if(expected!==undefined&&previous!==expected)throw Error('Название на Диске изменилось. Повторите сверку.');
+  if(expected===undefined&&typeof previous==='string'&&previous.trim()&&previous!==title)return false;
   await api('resources?path='+encodeURIComponent(path),'PATCH',{custom_properties:{title}});
   const confirmed=await api('resources?path='+encodeURIComponent(path)+'&fields=custom_properties');
   if(confirmed.custom_properties?.title!==title)throw Error('Яндекс Диск не подтвердил запись метаданных');
   return true;
 }
+function showNameConflicts(pairs){
+ const panel=$id('ydNameConflicts');if(!panel)return;
+ panel.replaceChildren();
+ for(const [key,local,remote] of pairs){
+  const row=document.createElement('div');row.className='panel';panel.append(row);
+  const title=document.createElement('p');title.textContent='На устройстве — '+local+' · На Диске — '+remote;row.append(title);
+  for(const [label,useLocal] of [['Оставить с устройства',true],['Взять с Диска',false]]){
+   const b=document.createElement('button');b.textContent=label;row.append(b);
+   b.onclick=async()=>{
+    if(indexBusy||!token()||!confirm('Оставить название «'+(useLocal?local:remote)+'» в обеих копиях?'))return;
+    indexBusy=true;
+    try{
+     if((await readNames())[key]!==local)throw Error('Локальное название изменилось. Повторите сверку.');
+     if(useLocal)await putIndexName(key,local,remote);
+     else{
+      const latest=await api('resources?path='+encodeURIComponent(indexPath(key))+'&fields=custom_properties');
+      if(latest.custom_properties?.title!==remote||(await readNames())[key]!==local)throw Error('Название изменилось. Повторите сверку.');
+      await writeNames({[key]:remote});
+     }
+     row.remove();mark();
+    }catch(e){ui(e.message,true)}
+    finally{indexBusy=false}
+   };
+  }
+ }
+}
+
 async function syncNameIndex(silent=false){
   if(indexBusy)return indexBoot;
   if(!token()){if(!silent)state();return;}
   indexBusy=true;
+  const started=lastChange;
   const task=(async()=>{
     let stage='создание облачного индекса';
     try{
@@ -82,12 +111,12 @@ async function syncNameIndex(silent=false){
       stage='чтение метаданных';
       const remote=await listNameIndex();
       const local=await readNames(),merged={...local};
-      let recovered=0,uploaded=0,conflicts=0;
+      let recovered=0,uploaded=0,conflicts=0;const pairs=[],additions={};
       for(const [key,title] of Object.entries(remote.names)){
-        if(!Object.prototype.hasOwnProperty.call(merged,key)){merged[key]=title;recovered++;}
-        else if(merged[key]!==title)conflicts++;
+        if(!Object.prototype.hasOwnProperty.call(merged,key)){merged[key]=title;additions[key]=title;recovered++;}
+        else if(merged[key]!==title){conflicts++;pairs.push([key,merged[key],title])}
       }
-      if(recovered){stage='восстановление локальных названий';await writeNames(merged);}
+      if(recovered){stage='восстановление локальных названий';await writeNames(additions);}
       for(const [key,title] of Object.entries(merged)){
         if(!validNameKey(key)||typeof title!=='string'||!title.trim())continue;
         if(!Object.prototype.hasOwnProperty.call(remote.names,key)){
@@ -97,11 +126,16 @@ async function syncNameIndex(silent=false){
         }
       }
       const savedAt=Date.now();
-      lastOk=savedAt;lastChange=savedAt;dirty=false;
-      localStorage.setItem('ydNamesBackupAt',String(lastOk));
+      showNameConflicts(pairs);
+      dirty=!!(conflicts||remote.invalid.length||lastChange!==started);
+      if(!dirty){lastOk=savedAt;lastChange=savedAt;localStorage.setItem('ydNamesBackupAt',String(lastOk))}
+      else lastChange=Math.max(lastChange,lastOk+1,savedAt);
       localStorage.setItem('ydNamesChangedAt',String(lastChange));
-      ui('Облачный индекс: готово. Названий в базе: '+Object.keys(merged).length+'. Восстановлено: '+recovered+'. Добавлено на Диск: '+uploaded+'. Конфликтов: '+conflicts+'.'+(recovered?' Перезагрузите изображения, чтобы увидеть восстановленные названия.':'')+(remote.invalid.length?' Незавершённых записей: '+remote.invalid.length+'.':''),Boolean(conflicts||remote.invalid.length));
+
+
+      ui((dirty?'Сверка не завершена. ':'Облачный индекс готов. ')+'Названий в базе: '+Object.keys(merged).length+'. Восстановлено: '+recovered+'. Добавлено на Диск: '+uploaded+'. Конфликтов: '+conflicts+'.'+(recovered?' Перезагрузите изображения, чтобы увидеть восстановленные названия.':'')+(remote.invalid.length?' Незавершённых записей: '+remote.invalid.length+'.':''),Boolean(conflicts||remote.invalid.length));
     }catch(e){
+      dirty=true;
       ui('Облачный индекс: ошибка на этапе «'+stage+'» — '+e.message+'. Локальные названия не удалены. Старые JSON-копии не затронуты.',true);
     }finally{indexBusy=false;}
   })();
@@ -110,7 +144,7 @@ async function syncNameIndex(silent=false){
 }
 async function restoreFromFiles(files){if(!files||!files.length)return;try{const merged=await readNames();let added=0,conflicts=0,filesRead=0;for(const file of files){if(file.size>10*1024*1024)throw Error('Файл слишком большой: '+file.name);let v;try{v=JSON.parse(await file.text())}catch(e){throw Error('Некорректный JSON: '+file.name)}if(v.format!=='ozon-ai-names'||v.version!==1||!v.names||typeof v.names!=='object'||Array.isArray(v.names))throw Error('Неверный формат копии: '+file.name);for(const [key,value] of Object.entries(v.names)){if(!/^[a-f0-9]{64}$/i.test(key)||typeof value!=='string')throw Error('Некорректная запись в '+file.name);if(!Object.prototype.hasOwnProperty.call(merged,key)){merged[key]=value;added++}else if(merged[key]!==value)conflicts++;}filesRead++;}if(added){await writeNames(merged);mark()}ui('Импортировано файлов: '+filesRead+'. Добавлено названий: '+added+'. Сохранено существующих: '+(Object.keys(merged).length-added)+'. Конфликтов (оставлены локальные): '+conflicts+'. '+(added?'Нажмите «Синхронизировать названия», чтобы добавить записи в облачный индекс.':'Изменений нет.'));}catch(e){ui('Ошибка импорта: '+e.message+'. Уже обработанные файлы не записаны в базу.',true)}}
 async function testConnection(){if(!token())return state();const path=dir+'/connection-test.txt';let stage='подготовка';try{ui('Проверяем соединение с Яндекс Диском…');stage='создание папки';await ensureDir();stage='получение ссылки загрузки';const u=await api('resources/upload?path='+encodeURIComponent(path)+'&overwrite=true');if(!u.href||new URL(u.href).protocol!=='https:')throw Error('Некорректная ссылка загрузки');stage='загрузка тестового файла ('+new URL(u.href).hostname+')';let response;try{response=await fetch(u.href,{method:'PUT',body:'ozon-connection-test',credentials:'omit',signal:AbortSignal.timeout(30000)})}catch(e){throw Error('Сетевой сбой или CORS: '+e.message)}if(!response.ok)throw Error('HTTP '+response.status);stage='проверка файла';await api('resources?path='+encodeURIComponent(path));ui('Тест: загрузка на Яндекс Диск работает. Скачивание старой копии по-прежнему требует отдельной проверки.');}catch(e){ui('Тест: ошибка на этапе «'+stage+'» — '+e.message,true)}finally{try{await api('resources?path='+encodeURIComponent(path),'DELETE')}catch(e){/* Не затрагиваем базу названий. */}}}
-function mount(){let target=$id('backupStatus')?.parentElement||document.querySelector('main');if(!target)return;let block=document.createElement('div');block.className='panel';block.innerHTML='<h3>Яндекс Диск — база названий ИИ</h3><p id="ydNamesBackupStatus" role="status">Проверяем…</p><button id="ydNamesSave">Синхронизировать названия</button><button id="ydNamesRestore">Восстановить названия</button><button id="ydNamesImport">Импорт JSON-копий</button><input id="ydNamesImportFiles" type="file" accept=".json,application/json" multiple style="display:none"><button id="ydNamesTestConnection">Проверить загрузку на Диск</button><details><summary>Старое резервное копирование JSON</summary><button id="ydNamesLegacyBackup">Создать отдельную JSON-копию</button></details><small>Автоматическая синхронизация через приватные метаданные Яндекс Диска при запуске и после изменений. Работает без скачивания файлов и без публичных ссылок. Существующие JSON-копии сохранены. Для первого переноса старых названий при необходимости используйте «Импорт JSON-копий». Картинки и токены не загружаются.</small>';target.append(block);$id('ydNamesSave').onclick=()=>syncNameIndex(false);$id('ydNamesRestore').onclick=()=>syncNameIndex(false);$id('ydNamesLegacyBackup').onclick=()=>save(true);$id('ydNamesImport').onclick=()=>$id('ydNamesImportFiles').click();$id('ydNamesImportFiles').onchange=async e=>{await restoreFromFiles(Array.from(e.target.files||[]));e.target.value='';};$id('ydNamesTestConnection').onclick=testConnection;state();}
+function mount(){let target=$id('backupStatus')?.parentElement||document.querySelector('main');if(!target)return;let block=document.createElement('div');block.className='panel';block.innerHTML='<h3>Яндекс Диск — база названий ИИ</h3><p id="ydNamesBackupStatus" role="status">Проверяем…</p><div id="ydNameConflicts" aria-live="polite"></div><button id="ydNamesSave">Синхронизировать названия</button><button id="ydNamesRestore">Восстановить названия</button><button id="ydNamesImport">Импорт JSON-копий</button><input id="ydNamesImportFiles" type="file" accept=".json,application/json" multiple style="display:none"><button id="ydNamesTestConnection">Проверить загрузку на Диск</button><details><summary>Старое резервное копирование JSON</summary><button id="ydNamesLegacyBackup">Создать отдельную JSON-копию</button></details><small>Автоматическая синхронизация через приватные метаданные Яндекс Диска при запуске и после изменений. Работает без скачивания файлов и без публичных ссылок. Существующие JSON-копии сохранены. Для первого переноса старых названий при необходимости используйте «Импорт JSON-копий». Картинки и токены не загружаются.</small>';target.append(block);$id('ydNamesSave').onclick=()=>syncNameIndex(false);$id('ydNamesRestore').onclick=()=>syncNameIndex(false);$id('ydNamesLegacyBackup').onclick=()=>save(true);$id('ydNamesImport').onclick=()=>$id('ydNamesImportFiles').click();$id('ydNamesImportFiles').onchange=async e=>{await restoreFromFiles(Array.from(e.target.files||[]));e.target.value='';};$id('ydNamesTestConnection').onclick=testConnection;state();}
 function mark(){dirty=true;lastChange=Date.now();localStorage.setItem('ydNamesChangedAt',String(lastChange));if(syncTimer)clearTimeout(syncTimer);syncTimer=setTimeout(()=>syncNameIndex(true),15000);state();}
 function hook(){if(typeof aiNameDB==='undefined')return;const original=aiNameDB.put;aiNameDB.put=async function(...args){const result=await original.apply(this,args);mark();return result;};const oldGet=aiNameDB.get;aiNameDB.get=async function(...args){await indexBoot;return oldGet.apply(this,args);};}
 document.addEventListener('DOMContentLoaded',()=>{mount();hook();if(lastChange>lastOk)dirty=true;state();indexBoot=syncNameIndex(true)||Promise.resolve();setInterval(()=>syncNameIndex(true),300000);});
