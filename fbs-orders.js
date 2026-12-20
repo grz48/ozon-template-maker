@@ -1624,7 +1624,13 @@ function showSetup(c,lines){
  }
  let libraryPrintDialog=null;
  const epsonPartyKey=c=>JSON.stringify(['epson-pending-party',c]);
-async function epsonPartyRead(c){const v=await smallCacheRead(epsonPartyKey(c));return v?.active?v:null}
+async function epsonPartyRead(c){
+ const v=await smallCacheRead(epsonPartyKey(c));if(!v?.active)return null;
+ if(v.layoutVersion!==1)return v;
+ if(!Array.isArray(v.layouts)||!Array.isArray(v.rows))throw Error('Повреждена сохранённая партия Epson');
+ const rows=v.rows.map(r=>{const blob=v.layouts[r.layoutId];if(!Number.isSafeInteger(r.layoutId)||!(blob instanceof Blob)||blob.type!=='image/png'||!blob.size)throw Error('Отсутствует лист сохранённой партии');return {...r,blob}});
+ return {...v,rows};
+}
 function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},trackEpson=false,restored=null){
   if(libraryPrintDialog||c!==ptClient()||window.backupRestoring)return;
   if(!items.length||items.some(x=>!x.m||!validRule(x.r)||!Number.isSafeInteger(x.q)||x.q<1)){alert('Нет оригинала или не настроено правило печати. Проверьте раздел «Заказы».');return}
@@ -1671,7 +1677,9 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},trackEpson=false
   }
   async function saveParty(){
    if(!trackEpson)return;
-   await smallCacheWrite(epsonPartyKey(c),{active:true,id:partyId,items,orderLines,dpi,cut:cut.value,job,rows:rows.map(({id,name,blob,sheet,article})=>({id,name,blob,sheet,article})),at:Date.now()});
+   const layouts=[],ids=new Map();
+   const refs=rows.map(({id,name,blob,sheet,article})=>{if(!ids.has(blob)){ids.set(blob,layouts.length);layouts.push(blob)}return {id,name,sheet,article,layoutId:ids.get(blob)}});
+   await smallCacheWrite(epsonPartyKey(c),{active:true,id:partyId,items,orderLines,dpi,cut:cut.value,job,layoutVersion:1,layouts,rows:refs,at:Date.now()});
   }
   async function finishParty(){
    if(!trackEpson)return;
@@ -1896,30 +1904,32 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},trackEpson=false
      const x=v.a[n],p=v.p[n];guard();status.textContent='Проверяем оригинал '+x.m.article+'…';
      const original=await smallReadOriginal(c,x.m.article);guard();
      if(original.meta.sha256!==x.m.sha256||original.meta.category!==x.m.category)throw Error('Оригинал или категория изменились: '+x.m.article);
-     const add=async(blob,page)=>{
+     const add=async(blob,page,copies=1)=>{
       guard();if(!blob?.size||blob.type!=='image/png')throw Error('Не получен PNG');
       const extra=rows.some(r=>r.blob===blob)?0:blob.size;
-      if(rows.length>=200||bytes+extra>1024*1024*1024)throw Error('Предел партии: 200 листов или 1 ГиБ уникальных PNG. Разделите партию.');
-      bytes+=extra;const id=++index,name=String(x.m.article).replace(/[^a-zA-Z0-9_-]/g,'_')+'_'+id+'.png',url=URL.createObjectURL(blob);
-      const box=E('div','',output);box.className='fbsLine';E('p',x.m.article+' · Лист '+page+' · '+x.r.sheet+' · '+dpi+' DPI · '+librarySize(blob.size),box);
+      if(!Number.isSafeInteger(copies)||copies<1||rows.length+copies>200||bytes+extra>1024*1024*1024)throw Error('Предел партии: 200 листов или 1 ГиБ уникальных PNG. Разделите партию.');
+      bytes+=extra;const id=index+1,name=String(x.m.article).replace(/[^a-zA-Z0-9_-]/g,'_')+'_'+id+'.png',url=URL.createObjectURL(blob);
+      const box=E('div','',output);box.className='fbsLine';E('p',x.m.article+' · '+(copies>1?'Один эскиз · '+copies+' копий':'Лист '+page)+' · '+x.r.sheet+' · '+dpi+' DPI · '+librarySize(blob.size),box);
       const im=E('img','',box);im.src=url;im.loading='lazy';im.alt='Лист '+id;im.style='width:100%;max-height:420px;object-fit:contain;background:white';
       const actions=E('div','',box);actions.className='fbsActions';
-      const row={id,name,blob,url,sheet:x.r.sheet,article:x.m.article};rows.push(row);
+      const row={id,name,blob,url,sheet:x.r.sheet,article:x.m.article};
       row.shareBtn=B(actions,'Передать лист',()=>share([row]));row.shareBtn.className='primary';
       row.downloadBtn=B(actions,'Скачать PNG',()=>{if(complete&&live()&&!working){libraryDownload(row.blob,row.name);downloaded.add(row.id);status.textContent='Запрошено скачивание '+row.name;persist()}});
-      row.shareBtn.disabled=row.downloadBtn.disabled=true;status.textContent='Подготовлено '+index+' из '+v.total+' листов';
+      row.shareBtn.disabled=row.downloadBtn.disabled=true;
+      for(let j=0;j<copies;j++){const copy={...row,id:++index,name:String(x.m.article).replace(/[^a-zA-Z0-9_-]/g,'_')+'_'+index+'.png'};rows.push(copy)}
+      status.textContent='Подготовлено '+index+' из '+v.total+' листов';
      };
      const progress=msg=>{guard();status.textContent='Лист '+(index+1)+' / '+v.total+' · '+msg};
      if(smallRule(x.r)){
       // Full 16-piece packs always use two identical 8-piece sheets; render once.
       const cached=await smallCacheRead(smallCacheKey(c,x.m.article,cut.value,dpi,x.r));
       const blob=smallValidCache(cached,original.meta.sha256,smallScriptUrl())&&await originalHash(cached.blob)===cached.sheetSha?cached.blob:await smallRender(original.source,x.r,cut.value,progress,dpi);
-      for(let page=1;page<=p.sheets;page++)await add(blob,page);
+      if(trackEpson)await add(blob,1,p.sheets);else for(let page=1;page<=p.sheets;page++)await add(blob,page);
      }else await window.stickerRenderFbs(original.source,x.r,p.pieces,add,{dpi,progress,...(smallLayoutRule(x.r)?{cut:cut.value}:{})});
     }
     guard();if(rows.length!==v.total)throw Error('Количество сформированных листов не совпало с расчётом');
     job={id:Date.now()+'-'+Math.random().toString(36).slice(2),at:Date.now(),title,articles:v.a.map(x=>({article:x.m.article,quantity:x.q})),sheets:rows.length,dpi,printed:false,shared:0,downloaded:0};await saveParty();guard();complete=true;
-    status.textContent='Готово: '+rows.length+' листов · '+librarySize(bytes)+(trackEpson?'. Партия сохранена на устройстве.':'. Выберите Epson через «Передать лист». PNG не записаны в базу.')+(rows.length>10||bytes>50*1024*1024?' Для всей партии используйте скачивание или передачу по одному.':'');persist();
+    status.textContent='Готово: '+new Set(rows.map(r=>r.blob)).size+' уникальных эскизов · '+rows.length+' листов с учётом копий · '+librarySize(bytes)+(trackEpson?'. Партия сохранена на устройстве.':'. Выберите Epson через «Передать лист». PNG не записаны в базу.')+(rows.length>10||bytes>50*1024*1024?' Для всей партии используйте скачивание или передачу по одному.':'');persist();
    }catch(e){if(live()){clear();status.textContent='Не удалось подготовить задание: '+e.message;qty.disabled=cut.disabled=false}}
    finally{working=false;if(live()){showPlan();refreshButtons()}}
   }
@@ -1965,11 +1975,17 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},trackEpson=false
   d.showModal();
   if(restored){
    job=restored.job;complete=true;qty.disabled=cut.disabled=true;
+   const previews=new Map();
    for(const saved of restored.rows){
-    const row={...saved,url:URL.createObjectURL(saved.blob)};rows.push(row);
-    const box=E('div','',output);box.className='fbsLine';E('p',row.article+' · Лист '+row.id,box);
-    const im=E('img','',box);im.src=row.url;im.loading='lazy';im.style='width:100%;max-height:420px;object-fit:contain;background:white';
-    row.shareBtn=B(box,'Передать лист',()=>{});row.shareBtn.hidden=true;row.downloadBtn=B(box,'Скачать PNG',()=>{});row.downloadBtn.hidden=true;
+    let preview=previews.get(saved.blob);
+    if(!preview){
+     const url=URL.createObjectURL(saved.blob),box=E('div','',output);box.className='fbsLine';const label=E('p','',box);
+     const im=E('img','',box);im.src=url;im.loading='lazy';im.style='width:100%;max-height:420px;object-fit:contain;background:white';
+     const shareBtn=B(box,'Передать лист',()=>{}),downloadBtn=B(box,'Скачать PNG',()=>{});shareBtn.hidden=downloadBtn.hidden=true;
+     preview={url,label,shareBtn,downloadBtn,count:0};previews.set(saved.blob,preview);bytes+=saved.blob.size;
+    }
+    preview.count++;preview.label.textContent=saved.article+' · Один эскиз · '+preview.count+' копий';
+    rows.push({...saved,url:preview.url,shareBtn:preview.shareBtn,downloadBtn:preview.downloadBtn});
    }
    reconcileParty();status.textContent='Восстановлено: '+rows.length+' листов · принято '+cloudAccepted.size+' · требуют проверки '+cloudUncertain.size+' · осталось '+(rows.length-cloudAccepted.size-cloudUncertain.size);
   }
@@ -2114,7 +2130,7 @@ function openOriginalLibrary(){
     const tx=db.transaction('sheets','readonly'),r=tx.objectStore('sheets').openCursor();
     r.onsuccess=()=>{const c=r.result;if(!c)return;let type;try{type=JSON.parse(c.key)[0]}catch{}
      const name=type==='epson-history'?'Эскизы истории Epson':type==='epson-pending-party'?'Сохранённые партии':String(type).startsWith('fbs-layout-')?'Кэш готовых листов':'Прочие записи печати';
-     const v=c.value;let bytes=v?.blob instanceof Blob?v.blob.size:0;for(const row of v?.rows||[])if(row.blob instanceof Blob)bytes+=row.blob.size;add(name,bytes);c.continue()};
+     const v=c.value;let bytes=v?.blob instanceof Blob?v.blob.size:0;for(const row of v?.rows||[])if(row.blob instanceof Blob)bytes+=row.blob.size;for(const blob of Array.isArray(v?.layouts)?v.layouts:[])if(blob instanceof Blob)bytes+=blob.size;add(name,bytes);c.continue()};
     tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Не удалось прочитать базу листов'));
    });
    let cacheBytes=0,cacheUnknown=0;
@@ -2161,7 +2177,7 @@ function openOriginalLibrary(){
     r.onsuccess=()=>{const c=r.result;if(c){
      let p;try{p=JSON.parse(c.key)}catch{}if(!Array.isArray(p))p=[];
      const v=c.value;if(p[0]==='epson-pending-party'&&v?.active)active=true;
-     let size=v?.blob instanceof Blob?v.blob.size:0;for(const row of Array.isArray(v?.rows)?v.rows:[])if(row.blob instanceof Blob)size+=row.blob.size;
+     let size=v?.blob instanceof Blob?v.blob.size:0;for(const row of Array.isArray(v?.rows)?v.rows:[])if(row.blob instanceof Blob)size+=row.blob.size;for(const blob of Array.isArray(v?.layouts)?v.layouts:[])if(blob instanceof Blob)size+=blob.size;
      const legacy=eligible(c.key,v,'legacy'),current=eligible(c.key,v,'current');
      records.push({type:legacy?'Устаревший кеш PNG':current?'Готовые листы v3':String(p[0]??'Неизвестный ключ'),article:legacy&&p.length===4?p[1]:typeof p[2]==='string'&&/^\d+$/.test(p[2])?p[2]:'',bytes:size,at:Number(v?.at)||0,fields:Object.keys(v||{}).join(', ')});
      if(kind&&eligible(c.key,v,kind)){keys.push([c.key,v.sheetSha,v.at,v.blob.size]);bytes+=v.blob.size}c.continue();return}
