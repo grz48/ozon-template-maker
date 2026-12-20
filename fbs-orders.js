@@ -2068,7 +2068,7 @@ function openOriginalLibrary(){
  changeClient();const c=viewClient;
  if(!c||c!==ptClient()){setStatus('Сначала подключите магазин Ozon');return}
  if(originalLibraryDialog||window.backupRestoring)return;
- const dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog';dlg.setAttribute('aria-label','База оригиналов');originalLibraryDialog=dlg;
+ const dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog fbsLibraryCompact';dlg.setAttribute('aria-label','База оригиналов');originalLibraryDialog=dlg;
  const top=E('div','',dlg);top.className='fbsLibraryTop';const head=E('div','',top);head.className='fbsBulkHead';E('h3','База оригиналов',head);B(head,'Закрыть ×',()=>dlg.close());
  const manage=E('dialog','',document.body);manage.className='fbsLibraryDialog';manage.setAttribute('aria-label','Управление базой');
  const manageHead=E('div','',manage);manageHead.className='fbsBulkHead';E('h3','Управление базой',manageHead);B(manageHead,'Закрыть ×',()=>manage.close());
@@ -2092,7 +2092,7 @@ function openOriginalLibrary(){
  const filters=E('div','',top);filters.className='fbsLibraryFilters';filters.hidden=true;
  const cat=E('select','',filters);cat.setAttribute('aria-label','Категория');E('option','Все категории',cat).value='*';
  const order=E('select','',filters);order.setAttribute('aria-label','Сортировка');for(const [v,t] of [['recent','Сначала новые'],['name','По названию'],['size','По размеру']])E('option',t,order).value=v;
- const count=E('small','',top);count.setAttribute('role','status');
+ const count=E('small','Читаем оригиналы…',top);count.setAttribute('role','status');
  const tools=E('div','',manage);tools.className='fbsLibraryFilters';const reload=B(tools,'Обновить список',load);const check=B(tools,'Проверить копию',checkBackup);
  const backupInfo=E('p','Резервная копия: не проверена',manage);
  const mismatch=E('details','',manage);mismatch.hidden=true;
@@ -2300,7 +2300,8 @@ function openOriginalLibrary(){
     }
    }
   }
-  count.textContent='Найдено: '+found.length+' из '+entries.length+' · показано '+Math.min(limit,found.length);
+  count.textContent='Найдено: '+found.length+' из '+entries.length+(found.length>limit?' · показано '+limit:'');
+  filterToggle.textContent='Фильтры'+(cat.value!=='*'||order.value!=='recent'?' · выбраны':'');
   stats.textContent=entries.length+' оригиналов · '+librarySize(entries.reduce((n,m)=>n+(Number(m.size)||0),0))+' по привязкам (фактический объём — в анализе базы)';
   if(!found.length&&!posts.length)E('p',entries.length?'Нет совпадений по фильтру.':'В этом магазине ещё нет сохранённых оригиналов.',rows);
   const jobs=[];
@@ -2345,7 +2346,7 @@ function openOriginalLibrary(){
    entries=all.filter(m=>m.client===c&&m.key===key(c,m.article));updateStorage();
    const previous=cat.value;cat.replaceChildren();E('option','Все категории',cat).value='*';for(const name of [...new Set(entries.map(m=>m.category||''))].sort((a,b)=>a.localeCompare(b,'ru')))E('option',name||'Без категории',cat).value=name;cat.value=[...cat.options].some(o=>o.value===previous)?previous:'*';
    render(false);
-  }catch(e){if(live())stats.textContent='Не удалось прочитать базу: '+e.message}finally{loading=false;reload.disabled=false}
+  }catch(e){if(live())count.textContent=stats.textContent='Не удалось прочитать базу: '+e.message}finally{loading=false;reload.disabled=false}
  }
  async function checkBackup(){
   if(backupBusyLocal||!live())return;backupBusyLocal=true;check.disabled=true;
