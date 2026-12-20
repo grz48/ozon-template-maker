@@ -76,7 +76,7 @@ async function saveSources(client,rows,progress=()=>{}){
  guard();
  // Ask the browser to retain site storage where supported; denial is not a failed save.
  let persistent=false;try{persistent=!!(await navigator.storage?.persisted?.());if(!persistent)persistent=!!(await navigator.storage?.persist?.())}catch{}
- guard();progress(rows.length,rows.length,'Оригиналы сохранены. Проверяем резервную копию…');const backed=typeof fbsBackupAfterSave==='function'&&await fbsBackupAfterSave();guard();progress(rows.length,rows.length,'Оригиналы сохранены: '+rows.length+' / '+rows.length+(backed?' · Резервная копия подтверждена':' · Только браузер: настройте папку копий.'));
+ guard();progress(rows.length,rows.length,'Оригиналы сохранены. Проверяем резервную копию…');const backed=typeof fbsBackupAfterSave==='function'&&await fbsBackupAfterSave(prepared.map(p=>p.meta));guard();progress(rows.length,rows.length,'Оригиналы сохранены: '+rows.length+' / '+rows.length+(backed?' · Резервная копия подтверждена':' · Только браузер: настройте папку копий.'));
 }
 window.fbsSavePrintSources=saveSources;
 // Full local folder backup: immutable image files plus a manifest, no API credentials.
@@ -497,14 +497,17 @@ function readDeltaRecord(raw){
 function mergeOriginalEntry(base,delta,capturedAt){
  const next=delta.entry;if(!base)return next;
  if(base.sha256===next.sha256)return Date.parse(delta.date)>capturedAt?next:base;
- if((base.previousHashes||[]).includes(next.sha256))return base;
- if((next.previousHashes||[]).includes(base.sha256))return next;
+ const baseHas=Array.isArray(base.previousHashes)&&base.previousHashes.includes(next.sha256),nextHas=Array.isArray(next.previousHashes)&&next.previousHashes.includes(base.sha256);
+ if(baseHas&&nextHas)return Date.parse(delta.date)>capturedAt?next:base;
+ if(baseHas)return base;
+ if(nextHas)return next;
  throw Error('Несовместимые версии оригинала '+next.article+' в резервной копии');
 }
 async function mergeOriginalDeltas(folder,raw){
  let dir;try{dir=await folder.getDirectoryHandle(originalDeltaDir)}catch(e){if(e.name==='NotFoundError')return raw;throw e}
  if(!raw||raw.format!=='ozon-backup'||![2,3].includes(raw.version))throw Error('Нужна основная резервная копия для дополнений оригиналов');
- const entries=(validateBackupEntries(raw.fbsOriginals),new Map(raw.fbsOriginals.map(m=>[m.key,m])));
+ validateBackupEntries(raw.fbsOriginals);
+ const entries=new Map(raw.fbsOriginals.map(m=>[m.key,m]));
  const captured=Date.parse(raw.originalsCapturedAt||raw.date)||0;
  for await(const [name,handle] of dir.entries()){
   if(handle.kind!=='file'||!/^([a-f0-9]{64})\.json$/.test(name))continue;
