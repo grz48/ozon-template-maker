@@ -1867,6 +1867,20 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
   allShare.hidden=allDownload.hidden=mark.hidden=true;
 
   const cloud=B(controls,'Облачная печать Epson',cloudPrint);cloud.hidden=true;
+  let recoveryAvailable=false;
+  const rebuild=B(controls,'Подготовить актуальные заказы заново',rebuildParty);rebuild.hidden=true;
+  async function rebuildParty(){
+   if(!queueOnly||!live()||working||!complete)return;
+   if(!confirm('Удалить только сохранённые листы этой партии и вернуться к актуальным заказам? История Epson и отметки печати сохранятся.'))return;
+   working=true;refreshButtons();
+   try{
+    const saved=await epsonPartyRead(c);guard();
+    if(saved?.id!==partyId)throw Error('Партия изменилась. Закройте окно и откройте очередь заново.');
+    if(epsonJournal(c).some(j=>j.partyId===partyId&&j.totalRows>j.copies&&epsonOutstanding(c,j)))throw Error('Есть частично отправленный тираж. Сначала сверить его в истории Epson; остальные неизменённые позиции можно продолжить.');
+    await smallCacheWrite(epsonPartyKey(c),{active:false});scheduleAutoBackup();guard();d.close();show();
+   }catch(e){if(live())status.textContent='Не удалось пересобрать: '+e.message;}
+   finally{working=false;if(live())refreshButtons()}
+  }
   const cloudAccepted=new Set(),cloudUncertain=new Set();let cloudAttempted=!!restored,partyId=restored?.id||crypto.randomUUID();
   function reconcileParty(){
    if(!trackEpson){
@@ -1959,7 +1973,8 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
       }cloudUncertain.clear();reconcileParty()}catch(e){status.textContent=e.message;return}
     }
    }
-   const pending=rows.filter(r=>!cloudAccepted.has(r.id)&&!cloudUncertain.has(r.id));
+   let pending=rows.filter(r=>!cloudAccepted.has(r.id)&&!cloudUncertain.has(r.id));
+   let deferredArticles=[];
    if(!pending.length){status.textContent=cloudUncertain.size?'Остались задания с неизвестным статусом. Нажмите продолжить для проверки или повторной отправки.':'Все листы уже приняты Epson.';if(!cloudUncertain.size)await finishParty();return}
    const types=[...new Set(items.map(epsonItemKind))];if(types.length>1){status.textContent='Разные типы товаров: отправьте их отдельными партиями.';return}
    const route=types[0]||({'1':'labels_a4','2':'poster_a4','3':'poster_a3'}[prompt('Тип бумаги: 1 — А4 самоклейка, 2 — А4 постеры, 3 — А3 постеры','1')]);if(!route)return;
@@ -1967,8 +1982,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
    cloudProgress.hidden=false;cloudProgress.replaceChildren();
     status.textContent='Группировка одинаковых листов…';
     let refreshTask=null;
-    async function verifyPending(lines){
-     if(!lines.length)return;
+    async function ensureFresh(){
      guard();
      if(!fresh(c)){
       status.textContent='Автоматически проверяем актуальность оставшихся заказов Ozon…';
@@ -1980,12 +1994,40 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
       })().finally(()=>{refreshTask=null});
       await refreshTask;guard();
      }
-     const latest=currentLines(c).filter(l=>lines.some(o=>o.key===l.key));
-     const blocked=epsonBlocked(c,partyId);
-     if(latest.some(l=>l.post.status!=='awaiting_packaging')||groupSnapshot(latest)!==groupSnapshot(lines)||lines.some(l=>blocked.has(l.key)))throw Error('Оставшиеся заказы изменились или уже отправлены. Проверьте историю Epson; изменённые позиции необходимо подготовить заново.');
+    }
+    function pendingIssues(lines){
+     const latest=new Map(currentLines(c).map(l=>[l.key,l])),blocked=epsonBlocked(c,partyId),issues=[];
+     for(const old of lines){
+      const now=latest.get(old.key);let why='';
+      if(blocked.has(old.key))why='есть другое задание Epson';
+      else if(!now)why='заказ больше не ожидает сборки';
+      else if(!now.ready)why=now.problem||'нет актуального оригинала или правила';
+      else if(groupSnapshot([now])!==groupSnapshot([old]))why='изменилось количество, состояние печати, оригинал или правило';
+      if(why)issues.push({article:old.m.article,posting:old.post.posting_number,why});
+     }
+     return issues;
+    }
+    const explain=issues=>issues.map(x=>x.article+' / '+x.posting+': '+x.why).join('; ');
+    async function verifyPending(lines){
+     if(!lines.length)return;
+     await ensureFresh();
+     const issues=pendingIssues(lines);
+     if(issues.length){recoveryAvailable=true;throw Error('Изменённые позиции: '+explain(issues)+'. Не отправлены.');}
     }
     const remainingLines=trackEpson?orderLines.filter(l=>pending.some(r=>r.article===l.m.article)):orderLines;
-    await verifyPending(remainingLines);
+    if(remainingLines.length){
+     await ensureFresh();const issues=pendingIssues(remainingLines);
+     if(issues.length){
+      recoveryAvailable=true;
+      if(!queueOnly)throw Error('Изменённые позиции: '+explain(issues));
+      deferredArticles=[...new Set(issues.map(x=>x.article))];
+      const valid=pending.filter(r=>!deferredArticles.includes(r.article));
+      const message='Изменённые позиции: '+explain(issues)+'. Пропущено '+(pending.length-valid.length)+' листов; доступно '+valid.length+' неизменённых.';
+      status.textContent=message;
+      if(!valid.length||!confirm(message+'\n\nПродолжить только неизменённые листы?'))return;
+      pending=valid;
+     }
+    }
     if(orderLines.some(l=>epsonBlocked(c).has(l.key))&&!trackEpson)throw Error('Позиции уже отправлялись. Проверьте историю Epson.');
     const batches=new Map(),hashes=new WeakMap();
     for(const row of pending){
@@ -2096,7 +2138,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
     if(!authRejected&&real&&jobs.some(j=>j.done)&&!epsonSavedPassword()&&confirm('Запомнить пароль Epson в этой вкладке?')){try{window.appSecrets.setItem(epsonPasswordKey,password)}catch{}}
     if(failures.length){status.textContent='Остановлены проблемные очереди: '+failures.join(' | ')+' · Принято '+cloudAccepted.size+'/'+rows.length+' листов. Нажмите «Продолжить печать Epson» после проверки.';return;}
     if(real)await finishParty();
-    status.textContent=real?'Epson принял '+cloudAccepted.size+' листов. Физическую печать подтвердите отдельно в истории Epson.':'Тест пройден: '+pending.length+' листов, принтеры № '+printers.join(', ')+'. Печать не запускалась.';
+    status.textContent=(real?'Epson принял '+cloudAccepted.size+' листов. Физическую печать подтвердите отдельно в истории Epson.':'Тест пройден: '+pending.length+' листов, принтеры № '+printers.join(', ')+'. Печать не запускалась.')+(deferredArticles.length?' · Не отправлены изменённые артикулы: '+deferredArticles.join(', ')+'. Подготовьте актуальные заказы заново.':'');
    }catch(e){if(current?.label){current.label.textContent=current.batch[0].article+' · '+(current.batch.some(r=>cloudUncertain.has(r.id))?'Статус неизвестен':'Остановлено')+' · '+e.message}status.textContent='Остановка: '+e.message+(cloudUncertain.size?' · Есть лист с неопределённым статусом. Проверьте историю Epson перед повтором.':'')}
    finally{working=false;if(live())refreshButtons();if(c===viewClient)show()}
   }
@@ -2113,6 +2155,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
    allShare.hidden=allDownload.hidden=!complete||rows.length<2||queueOnly||cloudAccepted.size>0||cloudUncertain.size>0;allShare.disabled=unavailable||rows.length>10||bytes>50*1024*1024||!navigator.share||!navigator.canShare;allDownload.disabled=unavailable;
    mark.hidden=!complete||queueOnly||cloudAccepted.size>0||cloudUncertain.size>0;mark.disabled=unavailable||!!job?.printed||cloudUncertain.size>0||cloudAccepted.size>0;
    cloud.hidden=!complete;cloud.disabled=unavailable||!!job?.printed;cloud.textContent=cloudAttempted?'Продолжить печать Epson':'Облачная печать Epson';
+   rebuild.hidden=!queueOnly||!complete||!recoveryAvailable;rebuild.disabled=unavailable;
    for(const r of rows){r.shareBtn.disabled=unavailable||queueOnly||cloudAccepted.size>0||cloudUncertain.size>0;r.downloadBtn.disabled=unavailable||queueOnly||cloudAccepted.size>0||cloudUncertain.size>0}
   }
   function clear(){for(const r of rows)URL.revokeObjectURL(r.url);rows=[];bytes=0;output.replaceChildren()}
