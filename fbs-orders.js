@@ -2155,6 +2155,29 @@ function openOriginalLibrary(){
     tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Ошибка чтения'));
    });
    if(!live()||!panel.isConnected)return;
+   const eligible=(key,v,kind)=>{
+    let p;try{p=JSON.parse(key)}catch{return false}
+    if(!Array.isArray(p)||!v||!smallValidCache(v,v.hash,v.engine)||typeof v.engine!=='string'||!v.engine||!Number.isFinite(v.at)||v.at<=0)return false;
+    if(Object.keys(v).some(k=>!['hash','engine','blob','sheetSha','at'].includes(k)))return false;
+    return kind==='legacy'?/^\d+$/.test(String(p[0]))&&p.length>=3&&v.at<Date.now()-7*86400000:p[0]==='fbs-layout-v3'&&p.length===6;
+   };
+   const scan=async(kind,remove=false)=>new Promise((ok,no)=>{
+    const tx=db.transaction('sheets',remove?'readwrite':'readonly'),store=tx.objectStore('sheets'),r=store.openCursor(),keys=[];let bytes=0,active=false;
+    r.onsuccess=()=>{const c=r.result;if(c){let p;try{p=JSON.parse(c.key)}catch{}if(p?.[0]==='epson-pending-party'&&c.value?.active)active=true;
+     if(eligible(c.key,c.value,kind)){keys.push(c.key);bytes+=c.value.blob.size}c.continue();return}
+     if(remove){if(active||libraryPrintDialog||epsonHistoryOpen||window.backupRestoring){tx.abort();return}for(const k of keys)store.delete(k)}
+    };
+    tx.oncomplete=()=>ok({count:keys.length,bytes,active});tx.onabort=tx.onerror=()=>no(tx.error||Error('Очистка отменена: активная партия или операция печати'));
+   });
+   for(const [kind,label] of [['legacy','Старый кеш PNG (старше 7 дней)'],['current','Кеш готовых листов']]){
+    const preview=await scan(kind);if(!panel.isConnected)return;
+    const btn=B(body,label+' · '+librarySize(preview.bytes)+' · '+preview.count,async()=>{
+     btn.disabled=true;try{const p=await scan(kind);if(p.active)throw Error('Сначала завершите сохранённые партии печати');if(!p.count){status.textContent='Нет подходящих записей';return}
+      if(!confirm('Удалить '+p.count+' записей кеша ('+librarySize(p.bytes)+')? Листы потребуется сформировать заново. История Epson и оригиналы не удаляются.'))return;
+      const result=await scan(kind,true);status.textContent='Удалено записей кеша: '+result.count+' · '+librarySize(result.bytes)+'. Закройте и откройте отчёт для обновления.';btn.textContent=label+' · очищено';
+     }catch(e){status.textContent=e.message}finally{btn.disabled=false}
+    });btn.disabled=!preview.count;
+   }
    const groups=new Map();for(const r of records){if(!groups.has(r.type))groups.set(r.type,[]);groups.get(r.type).push(r)}
    status.textContent='Записей: '+records.length+' · '+librarySize(records.reduce((n,r)=>n+r.bytes,0))+' · ничего не удалено';
    for(const [type,rows] of [...groups].sort((a,b)=>b[1].reduce((n,r)=>n+r.bytes,0)-a[1].reduce((n,r)=>n+r.bytes,0))){
