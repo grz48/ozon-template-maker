@@ -2395,6 +2395,45 @@ async function libraryReplace(c,m,file,old,guard){
   await confirmOriginalBackup(c,[next]);return next;
  }finally{libraryWriting=false;bindingOriginals.delete(k)}
 }
+async function recoverLibraryOriginals(c,folder,select,guard=()=>{}){
+ guard();const {entries}=await libraryReadManifest(folder),dir=await folder.getDirectoryHandle(backupImageDir);
+ let restored=0,errors=[];
+ for(const entry of entries.values()){
+  if(entry.client!==c||!select(entry))continue;
+  guard();if(folder!==backupFolder)throw Error('Папка копии изменилась');
+  if(bindingOriginals.has(entry.key))continue;
+  bindingOriginals.add(entry.key);
+  try{
+   const prior=await dbRead('meta',entry.key),existing=await dbRead('images',entry.key);
+   if(existing&&prior)continue;
+   if(prior?.sha256&&prior.sha256!==entry.sha256||existing&&await originalHash(existing)!==entry.sha256)throw Error('Локальная версия отличается; перезапись запрещена');
+   const blob=await unpackBackup(await backupFile(dir,entry.file),entry);
+   const {file,...fromCopy}=entry,meta=prior?{...fromCopy,...prior}:fromCopy;
+   const history=[];
+   for(const p of priorVersions(meta)){
+    const a=priorEntry(meta,p),k=libraryArchiveKey(c,meta.article,p.sha256);
+    const old=await dbRead('images',k);
+    if(old){if(await originalHash(old)!==p.sha256)throw Error('Повреждена локальная история');continue}
+    history.push({k,blob:await unpackBackup(await backupFile(dir,a.file),a),sha:p.sha256});
+   }
+   const db=await openDb();guard();
+   await new Promise((ok,no)=>{
+    const tx=db.transaction(['meta','images'],'readwrite'),ms=tx.objectStore('meta'),bs=tx.objectStore('images');
+    const q=ms.get(entry.key);q.onsuccess=()=>{
+     try{guard();if(folder!==backupFolder||JSON.stringify(q.result??null)!==JSON.stringify(prior??null))throw Error('Локальные данные изменились')}catch{tx.abort();return}
+     const b=imageGet(bs,entry.key);b.onsuccess=()=>{
+      try{guard();if(folder!==backupFolder||!!b.result!==!!existing)throw Error('Локальные данные изменились')}catch{tx.abort();return}
+      ms.put(meta);if(!existing)imagePut(bs,blob,entry.key,entry.sha256);
+      for(const h of history){const v=imageGet(bs,h.k);v.onsuccess=()=>{if(!v.result)imagePut(bs,h.blob,h.k,h.sha)}}
+     };
+    };tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Восстановление прервано'));
+   });
+   await verifyLocalOriginal(meta);restored++;
+  }catch(e){errors.push(entry.article+': '+e.message)}
+  finally{bindingOriginals.delete(entry.key)}
+ }
+ return {restored,errors};
+}
 function openOriginalLibrary(){
  changeClient();const c=viewClient;
  if(!c||c!==ptClient()){setStatus('Сначала подключите магазин Ozon');return}
@@ -2439,6 +2478,19 @@ function openOriginalLibrary(){
    await writeAutoBackup(true);
    await load();await checkBackup();
   }catch(e){backupInfo.textContent='Ошибка копирования: '+e.message}finally{supplement.disabled=false}
+ });
+ const restoreMissing=B(manage,'Восстановить недостающие оригиналы из копии',async()=>{
+  if(backupBusyLocal||!live())return;
+  backupBusyLocal=true;restoreMissing.disabled=true;
+  try{
+   const folder=backupFolder;if(!folder)throw Error('Сначала подключите резервную папку');
+   if(await folder.requestPermission({mode:'read'})!=='granted')throw Error('Нет доступа к копии');
+   backupInfo.textContent='Восстанавливаем только отсутствующие оригиналы…';
+   const result=await recoverLibraryOriginals(c,folder,()=>true,()=>{if(!live())throw Error('Операция остановлена')});
+   originalBackupNotices.set(c,'Восстановлено из копии: '+result.restored+(result.errors.length?' · Ошибок: '+result.errors.length:''));
+   backupInfo.textContent=originalBackupNotices.get(c)+(result.errors.length?' · '+result.errors.join('; '):'');
+   await refreshRegistry(c);show();await load();
+  }catch(e){backupInfo.textContent=e.message}finally{backupBusyLocal=false;restoreMissing.disabled=false}
  });
  const storageInfo=E('p','Проверяем лимит хранилища…',manage);
  const extra=E('div','',manage);extra.className='fbsLibraryFilters';
@@ -2710,7 +2762,20 @@ function openOriginalLibrary(){
    backupInfo.textContent='Реестр копии от '+time(result.date)+' · подтверждено '+n+' из '+entries.length+' · без подтверждённой копии: '+(entries.length-n)+'. Проверены содержимое локальных файлов и файлы копии.';originalBackupNotices.set(c,'Копия проверена: '+n+' / '+entries.length+' · без подтверждения: '+(entries.length-n));render(false);
   }catch(e){if(live()){manifest=null;manifestFolder=null;backupInfo.textContent=e.message;render(false)}}finally{backupBusyLocal=false;check.disabled=false}
  }
- let filterTimer;const delayedFilter=()=>{clearTimeout(filterTimer);filterTimer=setTimeout(()=>{if(search.isConnected)render(true)},180)};
+ let filterTimer,recoverSeq=0;
+ async function recoverSearch(){
+  const q=search.value.trim(),folder=backupFolder,pass=++recoverSeq;
+  if(!q||!folder||!live()||backupBusyLocal)return;
+  const guard=()=>{if(!live()||pass!==recoverSeq||search.value.trim()!==q)throw Error('Поиск изменился')};
+  try{
+   if(await folder.queryPermission({mode:'read'})!=='granted')return;
+   const articles=new Set(libraryOrderMatches(q,records).flatMap(p=>p.products.map(x=>x.offer_id)));
+   const result=await recoverLibraryOriginals(c,folder,m=>articles.has(m.article)||libraryFilter([m],q,'*','recent').length>0,guard);
+   guard();if(result.restored){originalBackupNotices.set(c,'Восстановлено из резервной копии: '+result.restored);await refreshRegistry(c);show();await load()}
+   if(result.errors.length&&live())saveNotice.textContent='Не удалось восстановить: '+result.errors.join('; ');
+  }catch(e){if(live()&&pass===recoverSeq&&search.value.trim()===q)saveNotice.textContent='Поиск в копии: '+e.message}
+ }
+ const delayedFilter=()=>{clearTimeout(filterTimer);recoverSeq++;filterTimer=setTimeout(()=>{if(search.isConnected){render(true);void recoverSearch()}},180)};
  search.oninput=()=>{filters.hidden=true;filterToggle.setAttribute('aria-expanded','false');delayedFilter()};cat.onchange=order.onchange=()=>render(true);search.onkeydown=e=>{if(e.key==='Escape'&&search.value){e.preventDefault();e.stopPropagation();search.value='';render(true)}};
  dlg.showModal();load();
 }
