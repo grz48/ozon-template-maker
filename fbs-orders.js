@@ -2135,8 +2135,15 @@ function openOriginalLibrary(){
  });
  const printAudit=B(extra,'Подробно: память печати',async()=>{
   printAudit.disabled=true;
-  const panel=E('div','',top),status=E('p','Читаем записи печати…',panel);status.setAttribute('role','status');
-  B(panel,'Закрыть отчёт',()=>panel.remove());
+  const panel=E('dialog','',document.body);
+  panel.className='fbsLibraryDialog';panel.setAttribute('aria-label','Память печати');
+  Object.assign(panel.style,{display:'flex',flexDirection:'column',width:'min(94vw,720px)',height:'85dvh',maxHeight:'85dvh',overflow:'hidden',boxSizing:'border-box'});
+  const header=E('div','',panel);header.style.flexShrink='0';
+  B(header,'Закрыть отчёт ×',()=>panel.close());
+  const status=E('p','Читаем записи печати…',header);status.setAttribute('role','status');
+  const body=E('div','',panel);Object.assign(body.style,{flex:'1 1 0',minHeight:'0',overflowY:'auto',overscrollBehavior:'contain',touchAction:'pan-y'});
+  panel.addEventListener('close',()=>panel.remove(),{once:true});
+  panel.showModal();
   try{
    const db=await smallCacheDb(),records=[];
    await new Promise((ok,no)=>{
@@ -2151,7 +2158,7 @@ function openOriginalLibrary(){
    const groups=new Map();for(const r of records){if(!groups.has(r.type))groups.set(r.type,[]);groups.get(r.type).push(r)}
    status.textContent='Записей: '+records.length+' · '+librarySize(records.reduce((n,r)=>n+r.bytes,0))+' · ничего не удалено';
    for(const [type,rows] of [...groups].sort((a,b)=>b[1].reduce((n,r)=>n+r.bytes,0)-a[1].reduce((n,r)=>n+r.bytes,0))){
-    const d=E('details','',panel);E('summary',type+' · '+rows.length+' · '+librarySize(rows.reduce((n,r)=>n+r.bytes,0)),d);
+    const d=E('details','',body);E('summary',type+' · '+rows.length+' · '+librarySize(rows.reduce((n,r)=>n+r.bytes,0)),d);
     for(const r of rows.sort((a,b)=>b.bytes-a.bytes))E('p',[r.article?'Артикул '+r.article:'Запись',librarySize(r.bytes),r.at?new Date(r.at).toLocaleString():'Дата не сохранена','Поля: '+r.fields].join(' · '),d);
    }
   }catch(e){status.textContent='Ошибка диагностики: '+e.message}finally{printAudit.disabled=false}
