@@ -975,8 +975,8 @@ function epsonQueueDiagnostic(c){
  dlg.addEventListener('close',()=>dlg.remove(),{once:true});dlg.showModal();
 }
 const epsonImageKey=(c,id)=>JSON.stringify(['epson-history',c,id]);
-function epsonWrite(c,list){localStorage.setItem(epsonJournalKey(c),JSON.stringify(list));try{scheduleAutoBackup()}catch{}}
-function epsonUpdate(c,id,patch){const list=epsonJournal(c),j=list.find(x=>x.id===id);if(!j)throw Error('Запись Epson не найдена');Object.assign(j,patch);epsonWrite(c,list);if(patch.status==='accepted')epsonApplyAccepted(c)}
+function epsonWrite(c,list,backup=true){localStorage.setItem(epsonJournalKey(c),JSON.stringify(list));if(backup)try{scheduleAutoBackup()}catch{}}
+function epsonUpdate(c,id,patch,backup=true){const list=epsonJournal(c),j=list.find(x=>x.id===id);if(!j)throw Error('Запись Epson не найдена');Object.assign(j,patch);epsonWrite(c,list,backup);if(patch.status==='accepted')epsonApplyAccepted(c)}
 async function epsonDeleteImage(c,id){const db=await smallCacheDb();return new Promise((ok,no)=>{const t=db.transaction('sheets','readwrite');t.objectStore('sheets').delete(epsonImageKey(c,id));t.oncomplete=()=>ok();t.onerror=t.onabort=()=>no(t.error||Error('Не удалось очистить архив'))})}
 // Keep the original submission and its preview for later reprints; no automatic history deletion.
 async function epsonRemember(c,lines,row,route,jpeg,copies,dpi,guard,printer=epsonDefaults[route],part=null,locked=false){
@@ -1040,10 +1040,10 @@ function epsonRemoteStatus(value){
  return {label:code?'Статус Epson: '+code:'Статус Epson не получен',color:'#ffbd70',kind:'unknown'};
 }
 function epsonHistoryState(j){
+ if(j.status==='released')return {label:'Возвращено в очередь',color:'#ffbd70',kind:'released'};
  if(j.remotePrint?.status)return epsonRemoteStatus(j.remotePrint.status);
  if(j.status==='printed')return {label:'Напечатано (отмечено вручную)',color:'#74dba4',kind:'manual'};
  if(j.status==='accepted')return {label:'Принято Epson · результат не проверен',color:'#86b5ff',kind:'sent'};
- if(j.status==='released')return {label:'Возвращено в очередь',color:'#ffbd70',kind:'released'};
  return {label:'Статус отправки неизвестен',color:'#ffbd70',kind:'unknown'};
 }
 function epsonHistoryMatches(j,query){
@@ -1051,7 +1051,7 @@ function epsonHistoryMatches(j,query){
  return String(query||'').trim().toLowerCase().split(/\s+/).filter(Boolean).every(q=>hay.includes(q));
 }
 function epsonCanCheck(j){return ['accepted','uncertain'].includes(j.status)||j.status==='printed'&&!!j.jobId}
-async function epsonReconcile(c,j,suppliedPassword){
+async function epsonReconcile(c,j,suppliedPassword,deferBackup=false){
  const password=suppliedPassword||epsonSavedPassword()||prompt('Пароль администратора Worker');if(!password)throw Error('Проверка отменена');
  const res=await fetch('https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/status?requestId='+encodeURIComponent(j.id),{headers:{Authorization:'Basic '+btoa('admin:'+password)},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});
  if(!res.ok){const err=Error('Сервер не подтвердил задание (HTTP '+res.status+'). Повтор не разрешён автоматически.');err.httpStatus=res.status;throw err;}
@@ -1071,7 +1071,7 @@ async function epsonReconcile(c,j,suppliedPassword){
  if(patch.remotePrint)patch.remoteCheckError='';
  if(e.status==='submitted'&&e.jobId&&latest.status==='uncertain')Object.assign(patch,{status:'accepted',jobId:e.jobId,acceptedAt:Date.now()});
  else if(e.jobId)patch.jobId=e.jobId;
- epsonUpdate(c,j.id,patch);
+ epsonUpdate(c,j.id,patch,!deferBackup);
  return patch.remotePrint?epsonRemoteStatus(code).label:patch.remoteCheckError;
 }
 let epsonHistoryOpen=null;
@@ -1105,13 +1105,13 @@ function epsonHistoryDialog(c,onlyId=null){
     if(stopCheck||!valid())break;
     status.textContent='Проверяем '+(done+1)+' из '+jobs.length+' · '+j.article;
     let halt=false;
-    try{const latest=epsonJournal(c).find(x=>x.id===j.id);if(!latest||!epsonCanCheck(latest))throw Error('Задание изменилось');await epsonReconcile(c,latest,password);const checked=epsonJournal(c).find(x=>x.id===j.id);if(checked?.remoteCheckError)throw Error(checked.remoteCheckError);ok++}
+    try{const latest=epsonJournal(c).find(x=>x.id===j.id);if(!latest||!epsonCanCheck(latest))throw Error('Задание изменилось');await epsonReconcile(c,latest,password,true);const checked=epsonJournal(c).find(x=>x.id===j.id);if(checked?.remoteCheckError)throw Error(checked.remoteCheckError);ok++}
     catch(e){failed++;lastError=e.message;halt=[401,403,429].includes(e.httpStatus)}
     done++;progress.value=done;if(halt)break;
     if(!stopCheck&&valid()&&done<jobs.length)await new Promise(resolve=>setTimeout(resolve,250));
    }
   }finally{
-   checking=false;stop.hidden=true;all.disabled=search.disabled=more.disabled=false;
+   checking=false;stop.hidden=true;all.disabled=search.disabled=more.disabled=false;if(done)try{scheduleAutoBackup()}catch{}
    if(valid()){status.textContent=(done===jobs.length?'Проверка завершена':'Проверка остановлена')+' · '+done+'/'+jobs.length+' · получено статусов: '+ok+' · ошибок: '+failed+(lastError?' · '+lastError:'');show();refresh()}
   }
  }
@@ -1121,10 +1121,10 @@ function epsonHistoryDialog(c,onlyId=null){
  if(!list.length)E('p','Нет подходящих заданий.',body);
  const visible=list.filter((j,i)=>onlyId||i<limit||epsonOutstanding(c,j,st));more.hidden=!!onlyId||visible.length>=list.length;
  for(const j of visible){
-  const row=E('div','',body);row.className='fbsLine';const outstanding=epsonOutstanding(c,j,st),printed=j.status==='printed';
+  const row=E('div','',body);row.className='fbsLine';const outstanding=epsonOutstanding(c,j,st);
   const remote=epsonHistoryState(j);
   E('strong',j.article+' · '+j.copies+' листов '+j.sheet+' · принтер №'+(j.printer||epsonDefaults[j.route]),row);
-  const badge=E('p',remote.label,row);badge.style='color:'+remote.color+';font-weight:600;margin:6px 0';
+  const badge=E('p',(j.remoteCheckError&&j.remotePrint&&j.status!=='released'?'Последний известный статус: ':'')+remote.label,row);badge.style='color:'+remote.color+';font-weight:600;margin:6px 0';
   E('small',time(j.at)+' · '+j.dpi+' DPI',row);
   if(j.remotePrint?.checkedAt)E('small','Проверено: '+time(j.remotePrint.checkedAt),row);
   if(j.remotePrint?.updateDate)E('small','Обновление Epson: '+j.remotePrint.updateDate,row);
