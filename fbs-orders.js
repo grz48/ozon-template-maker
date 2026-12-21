@@ -46,10 +46,9 @@ function colorPixelEngine(raw){
  const contrast=Math.pow(2,p.contrast/100),sat=1+p.saturation/100,gamma=Math.pow(2,p.gamma/100);
  const offset=p.brightness*.85,temperature=p.temperature*.55;
  const lut=Array.from({length:256},(_,i)=>255*Math.pow(Math.max(0,Math.min(255,(i-127.5)*contrast+127.5+offset))/255,1/gamma));
- const clamp=x=>Math.max(0,Math.min(255,x));
+ const clamp=x=>Math.max(0,Math.min(255,x)),tone=x=>lut[Math.round(clamp(x))];
  return {active,sharp:p.sharpness/100*.65,pixel(r,g,b){
   if(!active)return [r,g,b];
-  const tone=x=>lut[Math.round(clamp(x))];
   r=tone(r);g=tone(g);b=tone(b);
   const y=.2126*r+.7152*g+.0722*b;
   return [clamp(y+(r-y)*sat+p.red*.65+temperature),clamp(y+(g-y)*sat+p.green*.65),clamp(y+(b-y)*sat+p.blue*.65-temperature)];
@@ -116,7 +115,8 @@ async function editPrintColor(blob,initial,title='Цветокоррекция �
     const draw=()=>{text.textContent=label+': '+(p[k]>0?'+':'')+p[k];slider.disabled=!p.enabled};fields.push({k,slider,draw});
     slider.oninput=()=>{p[k]=Number(slider.value);showBefore=false;compare.textContent='Показать оригинал (до)';draw();update()};draw();
    }
-   enabled.onchange=()=>{p.enabled=enabled.checked;fields.forEach(f=>f.draw());update()};
+   enabled.onchange=()=>{p.enabled=enabled.checked;fields.forEach(f=>f.draw());save.textContent=p.enabled?'Сохранить настройки':'Сохранить без коррекции';update()};
+   save.textContent=p.enabled?'Сохранить настройки':'Сохранить без коррекции';
    B(dlg,'Сбросить ползунки',()=>{for(const f of fields){p[f.k]=0;f.slider.value='0';f.draw()}showBefore=false;compare.textContent='Показать оригинал (до)';update()});
    // Move the save button below the controls as well as the sticky preview.
    dlg.append(save);save.style='width:100%;margin-top:10px';
@@ -2654,7 +2654,7 @@ function originalReplacePendingSplit(article,lines,journal,st){
  const accepted=epsonAcceptedTargets(journal);
  return journal.some(j=>!j.manual&&j.article===article&&j.partyId&&Number.isSafeInteger(j.totalRows)&&j.totalRows>j.copies&&['accepted','printed','uncertain'].includes(j.status)&&j.lines.some(l=>active.has(l.key)&&Math.max(Number(st[l.key]?.printed)||0,accepted.get(l.key)?.target||0)<l.target));
 }
-async function saveArticlePrintColor(c,m,blob,color,guard){
+async function saveArticlePrintColor(c,m,color,guard){
  const k=key(c,m.article);
  if(libraryWriting||bindingOriginals.has(k)||smallRun||smallTestDialog||libraryPrintDialog)throw Error('Закройте текущую подготовку или отправку листов');
  if(printColorSettingsKey(m.printColor)===printColorSettingsKey(color))return {meta:m,changed:false};
@@ -3145,7 +3145,7 @@ async function openLibraryOriginal(c,initial,onChange){
   if(working||!blob||!live())return;lock(true);
   try{
    const color=await editPrintColor(blob,m.printColor,'Цветокоррекция · '+m.article);guard();if(color===null)return;
-   const result=await saveArticlePrintColor(c,m,blob,color,guard);guard();m=result.meta;
+   const result=await saveArticlePrintColor(c,m,color,guard);guard();m=result.meta;
    await refreshRegistry(c);show();onChange();await load();
    if(live()&&result.changed){
     status.textContent='✓ Настройки цвета сохранены. Исходное изображение не изменено.';
