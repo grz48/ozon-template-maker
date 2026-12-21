@@ -3508,4 +3508,78 @@ $('fbsAuto').checked=localStorage.getItem('fbsAuto')!=='0';$('fbsAuto').onchange
 setInterval(()=>{if($('fbsAuto').checked&&!document.hidden&&ptClient()&&$('sellerToken').value.trim())sync()},60000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){if($('fbsAuto').checked&&$('fbsSection').classList.contains('active'))sync();smallAutoSchedule()}});
 $('sellerClient').addEventListener('change',()=>{changeClient();show()});
+
+// FBS 84: isolated read-only label audit.
+(function mount10x7(classify){
+ const anchor=$('fbsOriginalLibrary');if(!anchor)return;
+ const launch=E('button','Проверка этикеток 10×7');launch.type='button';launch.className='fbsLibraryLaunch';anchor.after(launch);
+ launch.onclick=()=>{
+ const dlg=E('dialog','',document.body);dlg.style='width:min(95vw,760px);max-height:90dvh;overflow:auto;color:inherit;background:var(--app-panel,#20232e);border:1px solid #8885;border-radius:14px;padding:14px;box-sizing:border-box';
+ const head=E('div','',dlg);head.style='display:flex;justify-content:space-between;align-items:center;gap:8px';E('strong','Проверка этикеток 10×7 · 16 шт.',head);B(head,'Закрыть',()=>dlg.close());
+ E('p','Только чтение каталога Ozon (ALL, без отдельного поиска архива). Ничего не меняет в категориях, оригиналах и печати. Совпадения — предложения для проверки, не назначения.',dlg);
+ const start=B(dlg,'Проверить каталог',()=>void run());start.className='primary';const stop=B(dlg,'Остановить',()=>controller?.abort());stop.disabled=true;
+ const status=E('p','Нажмите «Проверить каталог».',dlg);status.setAttribute('role','status');const summary=E('div','',dlg);
+ const filter=E('select','',dlg);for(const [v,t] of [['candidates','Все кандидаты'],['exact','Явное совпадение'],['likely','Вероятные 10×7'],['review','Нужно проверить'],['different','Другой размер'],['missing','Нет оригинала в базе'],['unread','Нет данных']]){const o=E('option',t,filter);o.value=v}
+ const query=E('input','',dlg);query.placeholder='Название или артикул';query.style='max-width:100%;box-sizing:border-box';const rows=E('div','',dlg);const more=B(dlg,'Показать ещё',()=>{limit+=50;render()});more.hidden=true;
+ let controller=null,all=[],limit=50,closed=false,owner='',ownerKey='';
+ const names={exact:'Явное совпадение',likely:'Вероятно 10×7',review:'Нужно проверить',different:'Другой размер',other:'Не относится',unread:'Не удалось получить данные'};
+ function render(){rows.replaceChildren();const f=filter.value,q=query.value.toLowerCase().trim();const list=all.filter(x=>(f==='candidates'?['exact','likely','review','different'].includes(x.kind):f==='missing'?['exact','likely','review'].includes(x.kind)&&x.original===false:x.kind===f)&&(!q||(x.name+' '+x.article).toLowerCase().includes(q)));for(const x of list.slice(0,limit)){const r=E('div','',rows);r.style='border-top:1px solid #8885;padding:9px 0;overflow-wrap:anywhere';E('strong',x.name||'(без названия)',r);E('small','Артикул: '+(x.article||'—')+' · ID: '+x.id,r).style='display:block';E('div',names[x.kind]+' · '+x.why,r);E('small','Запись оригинала: '+(x.original===true?'есть':x.original===false?'нет':'не проверена'),r).style='display:block'}if(!list.length)E('p','Нет результатов по этому фильтру.',rows);more.hidden=list.length<=limit;more.textContent='Показать ещё ('+Math.min(50,Math.max(0,list.length-limit))+')'}
+ filter.onchange=query.oninput=()=>{limit=50;render()};
+ const invalidate=()=>{if(owner&&($('sellerClient').value.trim()!==owner||$('sellerToken').value.trim()!==ownerKey)){controller?.abort();all=[];summary.textContent='';rows.replaceChildren();more.hidden=true;status.textContent='Магазин или ключ изменился. Запустите проверку заново.';owner='';ownerKey=''}};
+ for(const id of ['sellerClient','sellerToken'])$(id).addEventListener('input',invalidate);
+ dlg.addEventListener('close',()=>{closed=true;controller?.abort();for(const id of ['sellerClient','sellerToken'])$(id).removeEventListener('input',invalidate);ownerKey='';dlg.remove()},{once:true});
+ async function run(){
+ if(controller||closed)return;const client=$('sellerClient').value.trim(),key=$('sellerToken').value.trim();if(!client||!key){status.textContent='Введите ключи Ozon в настройках.';return}
+ owner=client;ownerKey=key;controller=new AbortController();const signal=controller.signal;start.disabled=true;stop.disabled=false;all=[];summary.textContent='';rows.replaceChildren();more.hidden=true;
+ const guard=()=>{if(closed||signal.aborted||client!==$('sellerClient').value.trim()||key!==$('sellerToken').value.trim())throw Error('Проверка остановлена или магазин изменился')};
+ const call=async(p,b)=>{guard();const timer=setTimeout(()=>controller?.abort(),60000);try{const d=await catalogApi(p,b,{client,key},signal);guard();return d}finally{clearTimeout(timer)}};
+ try{
+ const ids=new Map(),seen=new Set();let cursor='';
+ for(let page=0;;page++){if(page>=1000)throw Error('Слишком много страниц');status.textContent='Получаем каталог · '+ids.size;const d=await call('/v3/product/list',{filter:{visibility:'ALL'},limit:1000,last_id:cursor});const rr=d.result;if(!Array.isArray(rr?.items))throw Error('Ozon не вернул список');for(const p of rr.items){const id=String(p.product_id??'');if(!/^\d+$/.test(id))throw Error('Некорректный ID');ids.set(id,p)}const next=rr.last_id;if(!rr.items.length||!next)break;if(seen.has(next))throw Error('Повтор страницы');seen.add(next);cursor=next}
+ let originalSet=null;try{const meta=await dbRead('meta',client,true);originalSet=new Set(meta.map(x=>String(x.article)))}catch{}guard();
+ const list=[...ids.keys()],schema=new Map();let schemaErrors=0;
+ for(let i=0;i<list.length;i+=100){
+ status.textContent='Карточки и характеристики: '+i+' / '+list.length;
+ const batch=list.slice(i,i+100);const d=await call('/v4/product/info/attributes',{filter:{product_id:batch,visibility:'ALL'},limit:100,last_id:''});if(!Array.isArray(d.result))throw Error('Не получены характеристики');
+ const map=new Map(d.result.map(x=>[String(x.id??x.product_id),x]));
+ const missing=batch.filter(id=>!map.get(id)?.name);let fallback=new Map();if(missing.length){const d2=await call('/v3/product/info/list',{product_id:missing});const r=d2.items??d2.result?.items;if(!Array.isArray(r))throw Error('Нет основных данных товаров');fallback=new Map(r.map(x=>[String(x.id??x.product_id),x]))}
+ for(const id of batch){guard();const a=map.get(id),p=fallback.get(id),name=String(a?.name??p?.name??''),article=String(a?.offer_id??p?.offer_id??ids.get(id)?.offer_id??'');let result=name?classify(name):{kind:'unread',why:'Нет названия'};
+ if(result.kind!=='other'&&result.kind!=='unread'){
+ const cat=a?.description_category_id,type=a?.type_id;const sk=cat&&type?cat+':'+type:'';
+ if(sk&&!schema.has(sk)){try{const sc=await call('/v1/description-category/attribute',{description_category_id:cat,type_id:type,language:'DEFAULT'});if(!Array.isArray(sc.result))throw Error('Нет справочника');schema.set(sk,new Map(sc.result.map(x=>[String(x.id),x.name])))}catch(e){guard();schema.set(sk,null);schemaErrors++}}
+ const defs=schema.get(sk);const attrs=(Array.isArray(a?.attributes)?a.attributes:[]).map(x=>({name:defs?.get(String(x.id))||'',values:(x.values||[]).map(v=>v.value)}));result=classify(name,attrs);
+ if(!a||!defs||!Array.isArray(a.attributes)){if(result.kind==='exact')result.kind='review';result.why+=' · Характеристики не проверены'}
+ }
+ all.push({id,name,article,...result,original:originalSet&&article?originalSet.has(article):null})}
+ }
+ guard();const count=k=>all.filter(x=>x.kind===k).length;status.textContent='Проверено: '+all.length+' из '+list.length+(schemaErrors?' · Ошибок справочников: '+schemaErrors:'')+(originalSet===null?' · База оригиналов недоступна':'');
+ summary.textContent='Явные: '+count('exact')+' · Вероятные: '+count('likely')+' · Проверить: '+count('review')+' · Другие размеры: '+count('different')+' · Прочие: '+count('other')+' · Нет данных: '+count('unread')+' · Кандидаты без записи оригинала: '+all.filter(x=>['exact','likely','review'].includes(x.kind)&&x.original===false).length;
+ limit=50;render();
+ }catch(e){all=[];summary.textContent='';rows.replaceChildren();more.hidden=true;if(!closed&&owner)status.textContent='Проверка не завершена: '+(signal.aborted?'остановлена или истекло время ответа':e.message)+'. Частичные результаты не показаны.'}
+ finally{controller=null;if(!closed){start.disabled=false;stop.disabled=true}}
+ }
+ dlg.showModal();
+ };
+})(function classify10x7(name,attrs=[]){
+ const norm=v=>String(v??'').toLowerCase().replace(/ё/g,'е').replace(/,/g,'.');
+ const title=norm(name);
+ const type=/наклейк|этикетк|стикер/.test(title)&&/бутыл|самогон|настойк|коньяк|виски|водк|ром\b|джин\b/.test(title);
+ if(!type)return {kind:'other',why:'Нет признаков этикетки на бутылку'};
+ const counts=new Set(),sizes=new Set(),unknownSizes=new Set();
+ const size=(a,b,unit)=>{a=Number(a);b=Number(b);if(unit==='мм'||(!unit&&Math.max(a,b)>=50)){a/=10;b/=10}let k=[a,b].sort((x,y)=>y-x).join('×');if(a>0&&b>0)sizes.add(k)};
+ const parse=(v,allowBare=false)=>{v=norm(v);for(const m of v.matchAll(/(?:^|[^\d.])(\d+(?:\.\d+)?)\s*(?:см|мм)?\s*[xх×*]\s*(\d+(?:\.\d+)?)\s*(см|мм)?(?![\d.])/g)){const u=m[3]||m[0].match(/см|мм/)?.[0];if(u||allowBare||([10,7,9,9.5,6.5,100,70,95,65].includes(+m[1])&&[10,7,9,9.5,6.5,100,70,95,65].includes(+m[2])))size(m[1],m[2],u)}
+ for(const m of v.matchAll(/(?:^|[^\d.])(\d+)\s*(?:шт\.?|штук(?:и|а)?|наклеек|этикеток)(?![а-я])/g))counts.add(+m[1]);};
+ parse(title);
+ for(const a of attrs){const n=norm(a.name);if(/упаковк|коробк|транспорт|габарит|вес|объем/.test(n)&&!/количество.*упаковк/.test(n))continue;for(const val of a.values||[]){let v=norm(val);if(/количество|число.*(?:наклеек|этикеток)|комплектность/.test(n)){if(/^\d+$/.test(v.trim()))counts.add(+v);else parse(v)}else if(/размер|формат/.test(n)){parse(v,true);if(!/\d/.test(v)&&v.trim())unknownSizes.add(v)}else if(!n){/* Unnamed attributes are not trusted as dimensions or quantities. */}}}
+ const medium=/средн/.test(title)||[...unknownSizes].some(x=>/средн/.test(x));
+ const otherSize=/маленьк|большо[йе]|крупн/.test(title)||[...unknownSizes].some(x=>/маленьк|большо[йе]|крупн/.test(x));
+ const detail=[sizes.size?'Размер: '+[...sizes].join(', '):'Размер не указан',counts.size?'Кол-во: '+[...counts].join(', '):'Количество не указано',medium?'Средний размер':'',otherSize?'Есть иной словесный размер':''].filter(Boolean).join(' · ');
+ let kind='review';
+ if(sizes.size>1||counts.size>1)kind='review';
+ else if(sizes.has('10×7'))kind=counts.has(16)&&!otherSize?'exact':'review';
+ else if(sizes.size)kind=medium||counts.has(16)?'review':'different';
+ else if(medium&&counts.has(16)&&!otherSize)kind='likely';
+ else if(!medium&&counts.has(18)&&!otherSize)kind='review';
+ return {kind,why:detail};
+});
 })();
