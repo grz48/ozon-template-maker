@@ -37,9 +37,92 @@ function normalizePrintColor(raw){
 }
 function printColorSettingsKey(raw){return JSON.stringify(normalizePrintColor(raw))}
 function printColorSignature(raw){const p=normalizePrintColor(raw);return p.enabled&&printColorFields.some(([k])=>p[k]!==0)?JSON.stringify(p):''}
+// Crop is stored as exact source-pixel margins; original bytes are never rewritten.
+function normalizePrintCrop(raw){
+ if(raw==null)return null;
+ const {w,h,left,top,right,bottom}=raw;
+ if(![w,h,left,top,right,bottom].every(Number.isSafeInteger)||w<1||h<1||Math.min(left,top,right,bottom)<0||left+right>=w||top+bottom>=h)throw Error('Некорректные границы обрезки');
+ return left||top||right||bottom?{w,h,left,top,right,bottom}:null;
+}
+function printCropKey(raw){return JSON.stringify(normalizePrintCrop(raw))}
+function printSettingsKey(meta){return JSON.stringify([normalizePrintColor(meta?.printColor),normalizePrintCrop(meta?.printCrop)])}
+function printTransformSignature(meta){
+ const color=printColorSignature(meta?.printColor),crop=normalizePrintCrop(meta?.printCrop);
+ // Preserve existing cache and party signatures for all articles without a crop.
+ return crop?JSON.stringify(['crop-v1',crop,color]):color;
+}
+function cropRect(w,h,raw){
+ const crop=normalizePrintCrop(raw);
+ if(!crop)return {x:0,y:0,w,h};
+ if(crop.w!==w||crop.h!==h)throw Error('Размер оригинала изменился. Настройте обрезку заново.');
+ return {x:crop.left,y:crop.top,w:w-crop.left-crop.right,h:h-crop.top-crop.bottom};
+}
 async function printSourceHash(meta,rawHash=meta.sha256){
- const sig=printColorSignature(meta.printColor);
- return sig&&rawHash?originalHash(new Blob(['print-color-v1:',rawHash,':',sig])):rawHash;
+ const crop=normalizePrintCrop(meta.printCrop),sig=printTransformSignature(meta);
+ return sig&&rawHash?originalHash(new Blob([crop?'print-crop-v1:':'print-color-v1:',rawHash,':',sig])):rawHash;
+}
+async function editPrintCrop(blob,initial,title='Обрезка оригинала',adding=false){
+ const bitmap=await createImageBitmap(blob);let dlg;
+ try{
+  const w=bitmap.width,h=bitmap.height;cropRect(w,h,initial);
+  const opened=normalizePrintCrop(initial)||{w,h,left:0,top:0,right:0,bottom:0},p={...opened};
+  const scale=Math.min(1,900/Math.max(w,h)),cw=Math.max(1,Math.round(w*scale)),ch=Math.max(1,Math.round(h*scale));
+  return await new Promise(resolve=>{
+   dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog';dlg.style='width:min(94vw,720px);max-height:92dvh;overflow:auto;padding:10px;box-sizing:border-box';
+   const header=E('div','',dlg);header.className='fbsBulkHead';E('h3',title,header);B(header,'Отмена ×',()=>dlg.close());
+   E('small','Перетаскивайте стороны рамки или задайте точные отступы в пикселях. Затемнённые края не попадут в печать.',dlg);
+   const canvas=E('canvas','',dlg);canvas.width=cw;canvas.height=ch;canvas.style='display:block;width:auto;height:auto;max-width:100%;max-height:38dvh;margin:6px auto;touch-action:none;background:#777;cursor:crosshair';
+   const ctx=canvas.getContext('2d');if(!ctx)throw Error('Предпросмотр недоступен');
+   const fields=[],names=[['left','Слева','right',w],['right','Справа','left',w],['top','Сверху','bottom',h],['bottom','Снизу','top',h]];
+   let answer=null,after=false,gesture=null;
+   const size=E('p','',dlg);size.style='margin:5px 0;font-size:12px;text-align:center';size.setAttribute('role','status');
+   const compare=B(dlg,'Показать результат',()=>{after=!after;draw()});compare.style='width:100%;min-height:36px;margin:3px 0;padding:5px';
+   const controls=E('div','',dlg);controls.style='display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 8px';
+   for(const [k,label,opp,dim] of names){
+    const wrap=E('label','',controls);wrap.style='padding:0;margin:0;font-size:12px';E('span',label+' · px',wrap);
+    const input=E('input','',wrap);input.type='number';input.inputMode='numeric';input.min='0';input.step='1';input.setAttribute('aria-label',label+' пикселей');input.style='display:block;width:100%;min-width:0;min-height:36px;margin:2px 0;padding:5px';
+    const set=()=>{if(input.value==='')return;const n=Number(input.value);if(!Number.isFinite(n))return;p[k]=Math.max(0,Math.min(dim-p[opp]-1,Math.round(n)));after=false;draw()};
+    input.oninput=set;input.onchange=()=>{set();draw()};fields.push({k,opp,dim,input});
+   }
+   function draw(){
+    const rect=cropRect(w,h,p);ctx.clearRect(0,0,cw,ch);
+    if(after){const f=Math.min(cw/rect.w,ch/rect.h),dw=rect.w*f,dh=rect.h*f;ctx.drawImage(bitmap,rect.x,rect.y,rect.w,rect.h,(cw-dw)/2,(ch-dh)/2,dw,dh)}
+    else{
+     ctx.drawImage(bitmap,0,0,cw,ch);
+     const x=rect.x*cw/w,y=rect.y*ch/h,r=(rect.x+rect.w)*cw/w,b=(rect.y+rect.h)*ch/h;
+     ctx.fillStyle='rgba(0,0,0,.58)';ctx.fillRect(0,0,cw,y);ctx.fillRect(0,b,cw,ch-b);ctx.fillRect(0,y,x,b-y);ctx.fillRect(r,y,cw-r,b-y);
+     ctx.strokeStyle='#fff';ctx.lineWidth=3;ctx.strokeRect(x+0.5,y+0.5,Math.max(0,r-x-1),Math.max(0,b-y-1));ctx.strokeStyle='#8e79ff';ctx.lineWidth=1.5;ctx.strokeRect(x+0.5,y+0.5,Math.max(0,r-x-1),Math.max(0,b-y-1));
+     ctx.fillStyle='#fff';for(const [a,c] of [[x,(y+b)/2],[r,(y+b)/2],[(x+r)/2,y],[(x+r)/2,b]]){ctx.beginPath();ctx.arc(Math.min(cw-5,Math.max(5,a)),Math.min(ch-5,Math.max(5,c)),5,0,Math.PI*2);ctx.fill()}
+    }
+    size.textContent='Оригинал: '+w+' × '+h+' px · После: '+rect.w+' × '+rect.h+' px';
+    compare.textContent=after?'Показать рамку обрезки':'Показать результат';
+    for(const {k,opp,dim,input} of fields){input.max=String(dim-p[opp]-1);if(input!==document.activeElement||input.value!==''&&Number(input.value)!==p[k])input.value=String(p[k])}
+   }
+   const point=e=>{const b=canvas.getBoundingClientRect();return {x:(e.clientX-b.left)/b.width*w,y:(e.clientY-b.top)/b.height*h,b}};
+   canvas.onpointerdown=e=>{
+    if(after||gesture||e.button!==0)return;
+    const q=point(e),rect=cropRect(w,h,p);
+    const dist=[['left',Math.abs(q.x-rect.x)*q.b.width/w],['right',Math.abs(q.x-rect.x-rect.w)*q.b.width/w],['top',Math.abs(q.y-rect.y)*q.b.height/h],['bottom',Math.abs(q.y-rect.y-rect.h)*q.b.height/h]].sort((a,b)=>a[1]-b[1]);
+    if(dist[0][1]>32)return;
+    gesture={id:e.pointerId,k:dist[0][0],x:q.x,y:q.y,before:p[dist[0][0]]};canvas.setPointerCapture?.(e.pointerId);
+   };
+   canvas.onpointermove=e=>{
+    if(!gesture||gesture.id!==e.pointerId)return;
+    const q=point(e),g=gesture,[, ,opp,dim]=names.find(f=>f[0]===g.k);
+    const d=g.k==='left'?q.x-g.x:g.k==='right'?g.x-q.x:g.k==='top'?q.y-g.y:g.y-q.y;
+    p[g.k]=Math.max(0,Math.min(dim-p[opp]-1,Math.round(g.before+d)));draw();
+   };
+   canvas.onpointerup=e=>{if(gesture?.id===e.pointerId){canvas.onpointermove(e);gesture=null}};
+   const cancel=e=>{if(gesture?.id===e.pointerId){p[gesture.k]=gesture.before;gesture=null;draw()}};
+   canvas.onpointercancel=cancel;canvas.onlostpointercapture=cancel;
+   const footer=E('div','',dlg);footer.style='display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-top:6px';
+   B(footer,'↺ Как было',()=>{Object.assign(p,opened);after=false;draw()});
+   B(footer,'Без обрезки',()=>{Object.assign(p,{left:0,top:0,right:0,bottom:0});after=false;draw()});
+   const save=B(footer,adding?'Далее к цветокоррекции':'Сохранить обрезку',()=>{answer={crop:normalizePrintCrop(p)};dlg.close()});save.className='primary';save.style='grid-column:1/-1;margin:0';
+   dlg.addEventListener('close',()=>{canvas.width=canvas.height=1;dlg.remove();resolve(answer)},{once:true});
+   draw();dlg.showModal();
+  });
+ }finally{bitmap.close();if(dlg?.isConnected)dlg.remove()}
 }
 function colorPixelEngine(raw){
  const p=normalizePrintColor(raw),active=!!printColorSignature(p);
@@ -67,9 +150,9 @@ function colorTransformBlock(d,o,w,h,top,y,n,engine){
   const v=engine.pixel(r,g,b);o[to]=v[0];o[to+1]=v[1];o[to+2]=v[2];o[to+3]=d[at+3];
  }
 }
-function colorCanvas(canvas,source,raw){
+function colorCanvas(canvas,source,raw,rect=null){
  const ctx=canvas.getContext('2d',{willReadFrequently:true});
- ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(source,0,0,canvas.width,canvas.height);
+ ctx.clearRect(0,0,canvas.width,canvas.height);if(rect)ctx.drawImage(source,rect.x,rect.y,rect.w,rect.h,0,0,canvas.width,canvas.height);else ctx.drawImage(source,0,0,canvas.width,canvas.height);
  const engine=colorPixelEngine(raw);if(!engine.active)return;
  const w=canvas.width,h=canvas.height;
  let base=null,bctx=null;
@@ -88,20 +171,20 @@ function colorPreviewPixels(original,out,w,h,raw){
  colorTransformBlock(original,out,w,h,0,0,h,colorPixelEngine(raw));
 }
 async function correctedPrintSource(source,meta){
- if(!printColorSignature(meta.printColor))return source;
+ const crop=normalizePrintCrop(meta.printCrop);if(!crop&&!printColorSignature(meta.printColor))return source;
  const bitmap=await createImageBitmap(source);let canvas;
  try{
-  canvas=document.createElement('canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;
-  colorCanvas(canvas,bitmap,meta.printColor);
+  const rect=cropRect(bitmap.width,bitmap.height,crop);canvas=document.createElement('canvas');canvas.width=rect.w;canvas.height=rect.h;
+  colorCanvas(canvas,bitmap,meta.printColor,rect);
   const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
   if(!blob?.size)throw Error('Не удалось применить цветокоррекцию');return blob;
  }finally{bitmap.close();if(canvas)canvas.width=canvas.height=1}
 }
-async function editPrintColor(blob,initial,title='Цветокоррекция для печати'){
+async function editPrintColor(blob,initial,title='Цветокоррекция для печати',crop=null){
  const bitmap=await createImageBitmap(blob);let dlg,base;
  try{
-  const scale=Math.min(1,480/Math.max(bitmap.width,bitmap.height));
-  base=document.createElement('canvas');base.width=Math.max(1,Math.round(bitmap.width*scale));base.height=Math.max(1,Math.round(bitmap.height*scale));const baseCtx=base.getContext('2d',{willReadFrequently:true});baseCtx.drawImage(bitmap,0,0,base.width,base.height);bitmap.close();
+  const rect=cropRect(bitmap.width,bitmap.height,crop),scale=Math.min(1,480/Math.max(rect.w,rect.h));
+  base=document.createElement('canvas');base.width=Math.max(1,Math.round(rect.w*scale));base.height=Math.max(1,Math.round(rect.h*scale));const baseCtx=base.getContext('2d',{willReadFrequently:true});baseCtx.drawImage(bitmap,rect.x,rect.y,rect.w,rect.h,0,0,base.width,base.height);bitmap.close();
   const originalPixels=baseCtx.getImageData(0,0,base.width,base.height);
   return await new Promise(resolve=>{
    dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog fbsColorCompact';dlg.style='width:min(94vw,720px);height:min(90dvh,820px);max-height:90dvh;overflow:hidden;box-sizing:border-box;padding:10px;flex-direction:column;gap:3px';
@@ -214,7 +297,7 @@ async function saveSources(client,rows,progress=()=>{}){
   const previous=await dbRead('meta',meta.key),oldBlob=await dbRead('images',meta.key);
   if(oldBlob&&await originalHash(oldBlob)!==hash)throw Error('Для артикула '+article+' уже сохранён другой оригинал. Перезапись запрещена.');
   if(previous?.sha256&&previous.sha256!==hash)throw Error('Артикул '+article+' уже связан с другим оригиналом. Перезапись запрещена.');
-  if(previous){meta.created=previous.created??meta.created;if(previous.previousHashes)meta.previousHashes=previous.previousHashes;if(previous.previousOriginal)meta.previousOriginal=previous.previousOriginal;if(previous.previousOriginals)meta.previousOriginals=previous.previousOriginals;if(previous.updated)meta.updated=previous.updated;if(previous.printColor)meta.printColor=normalizePrintColor(previous.printColor)}
+  if(previous){meta.created=previous.created??meta.created;if(previous.previousHashes)meta.previousHashes=previous.previousHashes;if(previous.previousOriginal)meta.previousOriginal=previous.previousOriginal;if(previous.previousOriginals)meta.previousOriginals=previous.previousOriginals;if(previous.updated)meta.updated=previous.updated;if(previous.printColor)meta.printColor=normalizePrintColor(previous.printColor);if(previous.printCrop)meta.printCrop=normalizePrintCrop(previous.printCrop)}
   prepared.push({row,source,meta,blob,prior:JSON.stringify(previous??null),hadBlob:!!oldBlob});
   progress(prepared.length,rows.length,'Проверено исходников: '+prepared.length+' / '+rows.length);
  }
@@ -275,7 +358,7 @@ function validateBackupEntries(entries){
  const seen=new Set();
  for(const m of entries){
   if(!m||typeof m.client!=='string'||!m.client||typeof m.article!=='string'||!m.article||m.key!==key(m.client,m.article)||seen.has(m.key)||!Number.isSafeInteger(m.size)||m.size<1||typeof m.mime!=='string'||!m.mime.startsWith('image/')||typeof m.sha256!=='string'||!/^[a-f0-9]{64}$/.test(m.sha256)||![legacyBackupName(m),packedBackupName(m)].includes(m.file)||typeof m.category!=='string'||typeof m.filename!=='string')throw Error('Некорректная запись оригинала в копии');
-  seen.add(m.key);
+  normalizePrintCrop(m.printCrop);seen.add(m.key);
  }
  return entries;
 }
@@ -568,7 +651,7 @@ function openRule(cat){if(cat&&[...ruleUI.category.options].some(x=>x.value===ca
 function fresh(c){if(window.backupRestoring||busy||c!==ptClient()||!lastRun||Date.now()-lastRun>120000||!$('sellerToken').value.trim()){setStatus('Сначала обновите заказы.');return false}return true}
 function currentLines(c){const st=states(c),rules=readRules(c);return pendingLines(records,registry,st).map(l=>enrich(l,rules,st))}
 function markPrinted(c,l){if(!fresh(c))return;if(epsonBlocked(c).has(l.key))return epsonHistoryDialog(c);let latest=currentLines(c).find(x=>x.key===l.key);if(!latest?.ready||!latest.left)return;const answer=prompt('Сколько ПОЛНЫХ заказанных комплектов/товаров напечатано? Один комплект: '+latest.r.pack+' шт. Осталось '+latest.left+' комплектов/товаров.',String(latest.left));if(answer===null||!/^\d+$/.test(answer))return;const n=Number(answer);if(!fresh(c))return;latest=currentLines(c).find(x=>x.key===l.key);if(!latest?.ready||!Number.isSafeInteger(n)||n<1||n>latest.left)return;if(epsonBlocked(c).has(l.key))return epsonHistoryDialog(c);const st=states(c);st[l.key]={printed:latest.done+n,rule:latest.r,at:Date.now()};try{localStorage.setItem(stateKey(c),JSON.stringify(st));scheduleAutoBackup();show()}catch(e){setStatus('Не удалось сохранить отметку: '+e.message)}}
-function groupSnapshot(items){return JSON.stringify(items.map(l=>[l.key,l.left,l.done,l.p.quantity,l.r.width,l.r.height,l.r.orientation,l.r.pack,l.r.perSheet,l.r.sheet,l.r.paper,smallEnabled(l.r),l.m?.sha256||'',printColorSignature(l.m?.printColor)]).sort((a,b)=>a[0].localeCompare(b[0])))}
+function groupSnapshot(items){return JSON.stringify(items.map(l=>[l.key,l.left,l.done,l.p.quantity,l.r.width,l.r.height,l.r.orientation,l.r.pack,l.r.perSheet,l.r.sheet,l.r.paper,smallEnabled(l.r),l.m?.sha256||'',printTransformSignature(l.m)]).sort((a,b)=>a[0].localeCompare(b[0])))}
 let markingGroup=false;
 async function markGroupPrinted(c,g,small=false){
  const notify=msg=>{setStatus(msg);smallSay(c,msg)};
@@ -711,7 +794,7 @@ async function backupOriginalChanges(folder,metas,progress=()=>{},locked=false){
  for(const m of metas){
   guard();await verifyLocalOriginal(m);
   const current=await dbRead('meta',m.key),blob=await dbRead('images',m.key);
-  if(current?.sha256!==m.sha256||printColorSettingsKey(current.printColor)!==printColorSettingsKey(m.printColor))throw Error('Оригинал или цветокоррекция изменились '+m.article);
+  if(current?.sha256!==m.sha256||printSettingsKey(current)!==printSettingsKey(m))throw Error('Оригинал или цветокоррекция изменились '+m.article);
   const entry=backupEntry(current,blob,m.sha256),name=await originalDeltaName(m.key);
   const previousFile=await backupFile(index,name);
   const previous=previousFile?readDeltaRecord(JSON.parse(await previousFile.text())):null;
@@ -799,8 +882,9 @@ function attachOriginal(c,l,row,onSaved=()=>{},onError=()=>{}){
    }
    if(!cat)return;guard();
    if(!printCategories(c).includes(cat))throw Error('Категория больше недоступна');
-   const color=await editPrintColor(file,prior?.printColor,'Цветокоррекция · '+article);guard();if(color===null)return;
-   const meta={...(prior||{}),key:k,client:c,article,name:l.p.name,category:cat,filename:old&&prior?.filename?prior.filename:file.name,created:prior?.created??Date.now(),size:file.size,mime:file.type,sha256:sha,lastModified:file.lastModified,storage:'local',printColor:color};
+   const edit=await editPrintCrop(file,prior?.printCrop,'Обрезка · '+article,true);guard();if(edit===null)return;
+   const color=await editPrintColor(file,prior?.printColor,'Цветокоррекция · '+article,edit.crop);guard();if(color===null)return;
+   const meta={...(prior||{}),key:k,client:c,article,name:l.p.name,category:cat,filename:old&&prior?.filename?prior.filename:file.name,created:prior?.created??Date.now(),size:file.size,mime:file.type,sha256:sha,lastModified:file.lastModified,storage:'local',printColor:color,printCrop:edit.crop};
    const db=await openDb();guard();
    await new Promise((ok,no)=>{const tx=db.transaction(['meta','images'],'readwrite'),ms=tx.objectStore('meta'),bs=tx.objectStore('images'),r=ms.get(k);r.onsuccess=()=>{if(c!==ptClient()||window.backupRestoring||JSON.stringify(r.result??null)!==JSON.stringify(prior??null)){tx.abort();return}const b=imageGet(bs,k);b.onsuccess=()=>{if(c!==ptClient()||window.backupRestoring||!!b.result!==!!old){tx.abort();return}ms.put(meta);if(!old)imagePut(bs,file,k,sha)}};tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Данные изменились. Повторите привязку.'))});
    guard();await confirmOriginalBackup(c,[meta]);guard();await refreshRegistry(c);show();setStatus(originalBackupNotices.get(c)+' · '+article);await onSaved();
@@ -2588,7 +2672,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
     for(let n=0;n<v.a.length;n++){
      const x=v.a[n],p=v.p[n];guard();status.textContent='Проверяем оригинал '+x.m.article+'…';
      const original=await smallReadOriginal(c,x.m.article);guard();
-     if(original.meta.sha256!==x.m.sha256||original.meta.category!==x.m.category||printColorSignature(original.meta.printColor)!==printColorSignature(x.m.printColor))throw Error('Оригинал или категория изменились: '+x.m.article);
+     if(original.meta.sha256!==x.m.sha256||original.meta.category!==x.m.category||printTransformSignature(original.meta)!==printTransformSignature(x.m))throw Error('Оригинал или категория изменились: '+x.m.article);
      const add=async(blob,page,copies=1)=>{
       guard();if(!blob?.size||blob.type!=='image/png')throw Error('Не получен PNG');
       const extra=rows.some(r=>r.blob===blob)?0:blob.size;
@@ -2689,7 +2773,7 @@ function libraryFilter(entries,query,category,sort){
 function libraryBackupState(m,manifest){
  if(!manifest)return 'Копия не проверена';
  const entry=manifest.get(m.key);
- return !entry?'Нет в реестре копии':entry.sha256===m.sha256&&entry.size===m.size&&printColorSettingsKey(entry.printColor)===printColorSettingsKey(m.printColor)?'Есть в реестре копии':'Копия другой версии';
+ return !entry?'Нет в реестре копии':entry.sha256===m.sha256&&entry.size===m.size&&printSettingsKey(entry)===printSettingsKey(m)?'Есть в реестре копии':'Копия другой версии';
 }
 async function libraryThumbnail(blob){
  if(typeof createImageBitmap!=='function')return blob;
@@ -3205,7 +3289,7 @@ function openOriginalLibrary(){
     const blob=await dbRead('images',m.key);if(!blob)continue;
     try{
      const hash=await originalHash(blob);
-     if(hash!==entry.sha256||blob.size!==entry.size||printColorSettingsKey(entry.printColor)!==printColorSettingsKey(m.printColor))continue;
+     if(hash!==entry.sha256||blob.size!==entry.size||printSettingsKey(entry)!==printSettingsKey(m))continue;
      await unpackBackup(await backupFile(dir,entry.file),entry);
      verified.set(m.key,{...entry,sha256:m.sha256,size:m.size});
     }catch(e){continue}
@@ -3300,7 +3384,7 @@ async function openLibraryOriginal(c,initial,onChange){
    const folder=backupFolder;if(!folder)throw Error('Папка резервного копирования не выбрана');
    if(await folder.requestPermission({mode:'read'})!=='granted')throw Error('Нет доступа к папке');
    const result=await libraryReadManifest(folder);guard();if(folder!==backupFolder)throw Error('Папка изменилась');
-   const entry=result.entries.get(m.key);if(!entry||entry.sha256!==await originalHash(blob)||printColorSettingsKey(entry.printColor)!==printColorSettingsKey(m.printColor))throw Error('Текущая версия оригинала или цветокоррекции отсутствует в резервной копии');
+   const entry=result.entries.get(m.key);if(!entry||entry.sha256!==await originalHash(blob)||printSettingsKey(entry)!==printSettingsKey(m))throw Error('Текущая версия оригинала или цветокоррекции отсутствует в резервной копии');
    const dir=await folder.getDirectoryHandle(backupImageDir);await unpackBackup(await backupFile(dir,entry.file),entry);guard();backupStatus.textContent='✓ Файл в резервной копии проверен по SHA-256 · '+time(result.date);
   }catch(e){if(live())backupStatus.textContent=e.message}finally{lock(false)}
  }
