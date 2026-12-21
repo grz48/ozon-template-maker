@@ -794,7 +794,7 @@ async function backupOriginalChanges(folder,metas,progress=()=>{},locked=false){
  for(const m of metas){
   guard();await verifyLocalOriginal(m);
   const current=await dbRead('meta',m.key),blob=await dbRead('images',m.key);
-  if(current?.sha256!==m.sha256||printSettingsKey(current)!==printSettingsKey(m))throw Error('Оригинал или цветокоррекция изменились '+m.article);
+  if(current?.sha256!==m.sha256||printSettingsKey(current)!==printSettingsKey(m))throw Error('Оригинал или настройки печати изменились '+m.article);
   const entry=backupEntry(current,blob,m.sha256),name=await originalDeltaName(m.key);
   const previousFile=await backupFile(index,name);
   const previous=previousFile?readDeltaRecord(JSON.parse(await previousFile.text())):null;
@@ -2807,23 +2807,24 @@ function originalReplacePendingSplit(article,lines,journal,st){
  const accepted=epsonAcceptedTargets(journal);
  return journal.some(j=>!j.manual&&j.article===article&&j.partyId&&Number.isSafeInteger(j.totalRows)&&j.totalRows>j.copies&&['accepted','printed','uncertain'].includes(j.status)&&j.lines.some(l=>active.has(l.key)&&Math.max(Number(st[l.key]?.printed)||0,accepted.get(l.key)?.target||0)<l.target));
 }
-async function saveArticlePrintColor(c,m,color,guard){
+async function saveArticlePrintSettings(c,m,settings,guard){
  const k=key(c,m.article);
  if(libraryWriting||bindingOriginals.has(k)||smallRun||smallTestDialog||libraryPrintDialog)throw Error('Закройте текущую подготовку или отправку листов');
- if(printColorSettingsKey(m.printColor)===printColorSettingsKey(color))return {meta:m,changed:false};
+ const next={...m,...settings,printColor:normalizePrintColor(settings.printColor??m.printColor),printCrop:normalizePrintCrop(Object.prototype.hasOwnProperty.call(settings,'printCrop')?settings.printCrop:m.printCrop)};
+ if(printSettingsKey(m)===printSettingsKey(next))return {meta:m,changed:false};
  libraryWriting=true;bindingOriginals.add(k);
  try{
   const check=()=>{guard();if(originalReplacePendingSplit(m.article,currentLines(c),epsonJournal(c),states(c)))throw Error('Сначала завершите незавершённый разделённый тираж этого артикула')};
   check();await verifyLocalOriginal(m);check();
-  const next={...m,printColor:normalizePrintColor(color),colorUpdated:Date.now()};
+  next.printSettingsUpdated=Date.now();
   const db=await openDb();check();
   await new Promise((ok,no)=>{
    const tx=db.transaction('meta','readwrite'),ms=tx.objectStore('meta'),req=ms.get(k);let error;
    req.onsuccess=()=>{try{check();if(JSON.stringify(req.result)!==JSON.stringify(m))throw Error('Оригинал изменился в другой вкладке');ms.put(next)}catch(e){error=e;tx.abort()}};
-   tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(error||tx.error||Error('Не удалось сохранить цветокоррекцию'));
+   tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(error||tx.error||Error('Не удалось сохранить настройки печати'));
   });
   const saved=await dbRead('meta',k);
-  if(printColorSettingsKey(saved?.printColor)!==printColorSettingsKey(color))throw Error('Настройки не подтверждены');
+  if(!saved||printSettingsKey(saved)!==printSettingsKey(next))throw Error('Настройки не подтверждены');
   await verifyLocalOriginal(next);
   await refreshRegistry(c);
   const backed=await confirmOriginalBackup(c,[next]);guard();
@@ -2845,7 +2846,7 @@ async function libraryReplace(c,m,file,old,guard){
   const previousHashes=[...new Set([...(Array.isArray(m.previousHashes)?m.previousHashes.filter(h=>/^[a-f0-9]{64}$/.test(h)):[]),oldHash])].filter(h=>h!==sha);
   const archive={sha256:oldHash,filename:m.filename||m.article,mime:old.type,size:old.size,at:Date.now()};
   const history=[archive,...(Array.isArray(m.previousOriginals)?m.previousOriginals:m.previousOriginal?[m.previousOriginal]:[])].filter((v,j,arr)=>v&&/^[a-f0-9]{64}$/.test(v.sha256)&&v.sha256!==sha&&arr.findIndex(x=>x?.sha256===v.sha256)===j);
-  const next={...m,filename:file.name,relativePath:'',lastModified:file.lastModified,size:file.size,mime:file.type,sha256:sha,updated:Date.now(),previousHashes,previousOriginal:archive,previousOriginals:history};
+  const next={...m,filename:file.name,relativePath:'',lastModified:file.lastModified,size:file.size,mime:file.type,sha256:sha,updated:Date.now(),printCrop:null,previousHashes,previousOriginal:archive,previousOriginals:history};
   const db=await openDb();guard();
   await new Promise((ok,no)=>{
    const tx=db.transaction(['meta','images'],'readwrite'),ms=tx.objectStore('meta'),bs=tx.objectStore('images');let reason;
@@ -3334,6 +3335,8 @@ async function openLibraryOriginal(c,initial,onChange){
  const printInfo=E('p','',dlg),backupStatus=E('p','',dlg);
  const colorInfo=E('small','Цветокоррекция: выключена',dlg);
  const colorButton=B(dlg,'Настройки цвета для печати',changeColor);colorButton.disabled=true;
+ const cropInfo=E('small','Обрезка: не задана',dlg);
+ const cropButton=B(dlg,'Обрезать оригинал для печати',changeCrop);cropButton.disabled=true;
  const verify=B(dlg,'Проверить файл в резервной копии',verifyCopy);verify.disabled=true;
  const historyBox=E('details','',dlg);historyBox.className='fbsLibraryReplace';E('summary','Предыдущие версии оригинала',historyBox);
  const historyPick=E('select','',historyBox);historyPick.setAttribute('aria-label','Предыдущая версия');historyBox.hidden=true;
@@ -3343,7 +3346,7 @@ async function openLibraryOriginal(c,initial,onChange){
   if(!b){const folder=backupFolder;if(!folder)throw Error('Версия отсутствует в браузере');if(await folder.requestPermission({mode:'read'})!=='granted')throw Error('Нет доступа к папке');const dir=await folder.getDirectoryHandle(backupImageDir);const entry={...p,file:packedBackupName(p)};let saved=await backupFile(dir,entry.file);if(!saved){entry.file=legacyBackupName(p);saved=await backupFile(dir,entry.file)}b=await unpackBackup(saved,entry)}
   if(!live())return;if(!b||await originalHash(b)!==p.sha256)throw Error('Предыдущая версия отсутствует или повреждена');libraryDownload(b,p.filename)
  }catch(e){if(live())status.textContent=e.message}});
- const replaceBox=E('details','',dlg);replaceBox.className='fbsLibraryReplace';E('summary','Заменить оригинал (осторожно)',replaceBox);E('p','Новый файл будет использован при следующей подготовке листов. Старый оригинал останется в архиве; история Epson, отметки печати и карточка Ozon не изменятся. Если сохранённая партия содержит старый эскиз, подготовьте её изменённые позиции заново.',replaceBox);
+ const replaceBox=E('details','',dlg);replaceBox.className='fbsLibraryReplace';E('summary','Заменить оригинал (осторожно)',replaceBox);E('p','Новый файл будет использован при следующей подготовке листов. Обрезка сбросится для нового файла. Старый оригинал останется в архиве; история Epson, отметки печати и карточка Ozon не изменятся. Если сохранённая партия содержит старый эскиз, подготовьте её изменённые позиции заново.',replaceBox);
  const picker=E('input','',replaceBox);picker.type='file';picker.accept='image/*';picker.setAttribute('aria-label','Новый оригинал');picker.disabled=true;const newPreview=E('img','',replaceBox);newPreview.hidden=true;newPreview.alt='Новый оригинал';
  const replace=B(replaceBox,'Заменить после проверки',replaceNow);replace.disabled=true;
  let m=initial,blob=null,url='',newUrl='',selected=null,working=false,closed=false;
@@ -3351,7 +3354,7 @@ async function openLibraryOriginal(c,initial,onChange){
  const guard=()=>{if(!live())throw Error('Магазин изменился или окно закрыто')};
  dlg.addEventListener('cancel',e=>{if(working)e.preventDefault()});
  dlg.addEventListener('close',()=>{closed=true;if(url)URL.revokeObjectURL(url);if(newUrl)URL.revokeObjectURL(newUrl);dlg.remove()},{once:true});
- function lock(on){working=on;close.disabled=on;picker.disabled=on||!blob;download.disabled=on||!blob;verify.disabled=on||!blob;replace.disabled=on||!blob||!selected;oldDownload.disabled=on;colorButton.disabled=on||!blob}
+ function lock(on){working=on;close.disabled=on;picker.disabled=on||!blob;download.disabled=on||!blob;verify.disabled=on||!blob;replace.disabled=on||!blob||!selected;oldDownload.disabled=on;colorButton.disabled=on||!blob;cropButton.disabled=on||!blob}
  async function load(){
   lock(true);
   try{
@@ -3361,6 +3364,7 @@ async function openLibraryOriginal(c,initial,onChange){
    const sha=await originalHash(blob);guard();if(m.sha256&&sha!==m.sha256)throw Error('Контрольная сумма не совпадает');
    metaInfo.textContent='Артикул: '+m.article+' · '+(m.category||'Без категории')+' · '+m.filename+' · '+librarySize(blob.size)+' · Добавлен: '+time(m.created)+(m.updated?' · Изменён: '+time(m.updated):'');
    colorInfo.textContent=printColorSignature(m.printColor)?'Цветокоррекция: применяется при печати':normalizePrintColor(m.printColor).enabled?'Цветокоррекция: включена, значения нейтральные':'Цветокоррекция: выключена';
+   const crop=normalizePrintCrop(m.printCrop);cropInfo.textContent=crop?'Обрезка: '+(crop.w-crop.left-crop.right)+' × '+(crop.h-crop.top-crop.bottom)+' px · исходник сохранён':'Обрезка: не задана';
    status.textContent='✓ Оригинал сохранён, контрольная сумма проверена';const versions=(m.previousOriginals||[m.previousOriginal]).filter(Boolean);historyBox.hidden=!versions.length;historyPick.replaceChildren();for(const p of versions)E('option',time(p.at)+' · '+p.filename,historyPick).value=p.sha256;
    try{printInfo.textContent=await libraryReady(m)}catch(e){printInfo.textContent='Проверка PNG: '+e.message}guard();
   }catch(e){if(live()){status.textContent=e.message;blob=null}}finally{lock(false)}
@@ -3368,8 +3372,8 @@ async function openLibraryOriginal(c,initial,onChange){
  async function changeColor(){
   if(working||!blob||!live())return;lock(true);
   try{
-   const color=await editPrintColor(blob,m.printColor,'Цветокоррекция · '+m.article);guard();if(color===null)return;
-   const result=await saveArticlePrintColor(c,m,color,guard);guard();m=result.meta;
+   const color=await editPrintColor(blob,m.printColor,'Цветокоррекция · '+m.article,m.printCrop);guard();if(color===null)return;
+   const result=await saveArticlePrintSettings(c,m,{printColor:color},guard);guard();m=result.meta;
    await refreshRegistry(c);show();onChange();await load();
    if(live()&&result.changed){
     status.textContent='✓ Настройки цвета сохранены. Исходное изображение не изменено.';
@@ -3378,13 +3382,26 @@ async function openLibraryOriginal(c,initial,onChange){
   }catch(e){if(live())status.textContent='Цветокоррекция: '+e.message}
   finally{lock(false);smallAutoSchedule()}
  }
+ async function changeCrop(){
+  if(working||!blob||!live())return;lock(true);
+  try{
+   const edit=await editPrintCrop(blob,m.printCrop,'Обрезка · '+m.article);guard();if(edit===null)return;
+   const result=await saveArticlePrintSettings(c,m,{printCrop:edit.crop},guard);guard();m=result.meta;
+   await refreshRegistry(c);show();onChange();await load();
+   if(live()&&result.changed){
+    status.textContent='✓ Обрезка сохранена. Исходное изображение не изменено. Новые листы будут подготовлены заново.';
+    backupStatus.textContent=result.backed?'✓ Обрезка сохранена в резервной копии':'Обрезка пока только в браузере. Дополните резервную копию.';
+   }
+  }catch(e){if(live())status.textContent='Обрезка: '+e.message}
+  finally{lock(false);smallAutoSchedule()}
+ }
  async function verifyCopy(){
   if(working||!blob||!live())return;lock(true);
   try{
    const folder=backupFolder;if(!folder)throw Error('Папка резервного копирования не выбрана');
    if(await folder.requestPermission({mode:'read'})!=='granted')throw Error('Нет доступа к папке');
    const result=await libraryReadManifest(folder);guard();if(folder!==backupFolder)throw Error('Папка изменилась');
-   const entry=result.entries.get(m.key);if(!entry||entry.sha256!==await originalHash(blob)||printSettingsKey(entry)!==printSettingsKey(m))throw Error('Текущая версия оригинала или цветокоррекции отсутствует в резервной копии');
+   const entry=result.entries.get(m.key);if(!entry||entry.sha256!==await originalHash(blob)||printSettingsKey(entry)!==printSettingsKey(m))throw Error('Текущая версия оригинала или настроек печати отсутствует в резервной копии');
    const dir=await folder.getDirectoryHandle(backupImageDir);await unpackBackup(await backupFile(dir,entry.file),entry);guard();backupStatus.textContent='✓ Файл в резервной копии проверен по SHA-256 · '+time(result.date);
   }catch(e){if(live())backupStatus.textContent=e.message}finally{lock(false)}
  }
@@ -3393,7 +3410,7 @@ async function openLibraryOriginal(c,initial,onChange){
   if(working||!selected||!blob||!live())return;
   const cfile=selected;
   if(smallRun||smallTestDialog){status.textContent='Дождитесь окончания подготовки листов';return}
-  if(!confirm('Заменить оригинал артикула '+m.article+'?\n\nНовый файл: '+cfile.name+'\nСтарый оригинал сохранится в архиве. Новые листы будут формироваться из нового файла. История Epson и отметки уже выполненных заказов не изменятся.'))return;
+  if(!confirm('Заменить оригинал артикула '+m.article+'?\n\nНовый файл: '+cfile.name+'\nСтарый оригинал сохранится в архиве. Обрезка сбросится. Новые листы будут формироваться из нового файла. История Epson и отметки уже выполненных заказов не изменятся.'))return;
   lock(true);try{
    guard();const next=await libraryReplace(c,m,cfile,blob,guard);guard();
    const changed=next.sha256!==m.sha256;m=next;selected=null;picker.value='';if(newUrl)URL.revokeObjectURL(newUrl);newUrl='';newPreview.hidden=true;backupStatus.textContent=changed?(originalBackupNotices.get(c)||'Проверьте резервное копирование нового оригинала.'):'Изменений нет.';
