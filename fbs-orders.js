@@ -104,17 +104,20 @@ async function editPrintColor(blob,initial,title='Цветокоррекция �
   base=document.createElement('canvas');base.width=Math.max(1,Math.round(bitmap.width*scale));base.height=Math.max(1,Math.round(bitmap.height*scale));const baseCtx=base.getContext('2d',{willReadFrequently:true});baseCtx.drawImage(bitmap,0,0,base.width,base.height);bitmap.close();
   const originalPixels=baseCtx.getImageData(0,0,base.width,base.height);
   return await new Promise(resolve=>{
-   dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog';dlg.style='width:min(94vw,720px);max-height:90dvh;overflow:auto;box-sizing:border-box';
-   const h=E('div','',dlg);h.className='fbsBulkHead';E('h3',title,h);B(h,'Отмена ×',()=>dlg.close());
+   dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog fbsColorCompact';dlg.style='width:min(94vw,720px);max-height:90dvh;overflow:auto;box-sizing:border-box;padding:10px';
+   const h=E('div','',dlg);h.className='fbsBulkHead';h.style='margin:0;gap:5px';E('h3',title,h).style='margin:0;font-size:15px';B(h,'Отмена ×',()=>dlg.close());
    const p=normalizePrintColor(initial);let answer=null,showBefore=false,validPreview=false,lastPreviewKey='';
-   const previewBox=E('div','',dlg);previewBox.style='position:sticky;top:0;z-index:2;background:var(--panel,#20232e);padding:6px 0';
+   const previewBox=E('div','',dlg);previewBox.style='position:sticky;top:0;z-index:2;background:var(--app-panel,#20232e);padding:3px 0';
    const preview=E('canvas','',previewBox);preview.width=base.width;preview.height=base.height;preview.style='display:block;width:auto;height:auto;max-width:100%;max-height:29dvh;object-fit:contain;background:transparent;margin:0 auto';
    const previewCtx=preview.getContext('2d',{willReadFrequently:true}),previewPixels=previewCtx.createImageData(base.width,base.height);
    const compare=B(previewBox,'Показать оригинал (до)',()=>{showBefore=!showBefore;compare.textContent=showBefore?'Показать результат (после)':'Показать оригинал (до)';update()});
-   const en=E('label','',dlg),enabled=E('input','',en);enabled.type='checkbox';enabled.checked=p.enabled;en.append(' Применять при печати');
-   E('small','Исходный файл не меняется. Предпросмотр показывает изменение изображения, а не точную имитацию бумаги и принтера.',dlg);
-   const fields=[],msg=E('p','',dlg);msg.setAttribute('role','status');
-   const save=B(dlg,'Сохранить настройки',()=>{if(!validPreview)return;answer=normalizePrintColor(p);dlg.close()});save.className='primary';
+   compare.style='display:block;margin:3px auto 0;min-height:34px;padding:5px 9px;font-size:12px';
+   const en=E('label','',dlg),enabled=E('input','',en);en.style='display:flex;align-items:center;gap:6px;margin:4px 0;padding:0;font-size:13px';enabled.type='checkbox';enabled.style='margin:0;padding:0';enabled.checked=p.enabled;en.append(' Применять при печати');
+   E('small','Оригинал не меняется. Цвет на бумаге может отличаться.',dlg).style='display:block;font-size:11px;line-height:1.25;margin:2px 0';
+   const fields=[],msg=E('p','',dlg);msg.setAttribute('role','status');msg.style='font-size:12px;line-height:1.2;margin:4px 0;overflow-wrap:anywhere';
+   const sliders=E('div','',dlg);sliders.style='display:grid;gap:2px;margin:0;padding:0';
+   const footer=E('div','',dlg);footer.style='position:sticky;bottom:0;z-index:3;display:flex;align-items:center;gap:6px;background:var(--app-panel,#20232e);padding:5px 0 0;border-top:1px solid var(--app-border,#41475a)';
+   const save=B(footer,'Сохранить настройки',()=>{if(!validPreview)return;answer=normalizePrintColor(p);dlg.close()});save.className='primary';
    const update=()=>{
     const raw=showBefore?{enabled:false}:p,key=printColorSettingsKey(raw);
     if(validPreview&&lastPreviewKey===key){msg.textContent=showBefore?'До коррекции':p.enabled?'После коррекции':'Коррекция выключена';return}
@@ -127,16 +130,15 @@ async function editPrintColor(blob,initial,title='Цветокоррекция �
     }catch(e){msg.textContent='Ошибка предпросмотра: '+e.message}
    };
    for(const [k,label] of printColorFields){
-    const wrap=E('label','',dlg);wrap.style='display:block;margin:10px 0';
-    const text=E('span','',wrap),slider=E('input','',wrap);slider.type='range';slider.min=k==='sharpness'?'0':'-100';slider.max='100';slider.step='1';slider.value=String(p[k]);slider.style='display:block;width:100%;touch-action:pan-y;min-height:32px;height:32px;padding:0;margin:4px 0 10px;box-sizing:border-box';slider.setAttribute('aria-label',label);
-    const draw=()=>{text.textContent=label+': '+(p[k]>0?'+':'')+p[k];slider.disabled=!p.enabled};fields.push({k,slider,draw});
+    const wrap=E('label','',sliders);wrap.style='display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:0 5px;margin:0;padding:0;line-height:1.15;font-size:13px';
+    const text=E('span',label,wrap),value=E('span','',wrap),slider=E('input','',wrap);value.style='font-variant-numeric:tabular-nums;text-align:right';slider.type='range';slider.min=k==='sharpness'?'0':'-100';slider.max='100';slider.step='1';slider.value=String(p[k]);slider.style='grid-column:1 / -1;display:block;width:100%;touch-action:pan-y;min-height:28px;height:28px;padding:0;margin:0;box-sizing:border-box';slider.setAttribute('aria-label',label);
+    const draw=()=>{value.textContent=(p[k]>0?'+':'')+p[k];slider.disabled=!p.enabled};fields.push({k,slider,draw});
     const change=()=>{p[k]=Number(slider.value);showBefore=false;compare.textContent='Показать оригинал (до)';update();draw()};slider.oninput=change;slider.onchange=change;draw();
    }
    enabled.onchange=()=>{p.enabled=enabled.checked;fields.forEach(f=>f.draw());save.textContent=p.enabled?'Сохранить настройки':'Сохранить без коррекции';update()};
    save.textContent=p.enabled?'Сохранить настройки':'Сохранить без коррекции';
-   B(dlg,'Сбросить ползунки',()=>{for(const f of fields){p[f.k]=0;f.slider.value='0';f.draw()}showBefore=false;compare.textContent='Показать оригинал (до)';update()});
-   // Move the save button below the controls as well as the sticky preview.
-   dlg.append(save);save.style='width:100%;margin-top:10px';
+   const reset=B(footer,'Сбросить',()=>{for(const f of fields){p[f.k]=0;f.slider.value='0';f.draw()}showBefore=false;compare.textContent='Показать оригинал (до)';update()});
+   footer.append(save);reset.style='flex:0 0 auto;margin:0;padding:7px 9px;min-height:38px;font-size:12px';save.style='flex:1;min-width:0;margin:0;padding:7px 9px;min-height:38px;font-size:13px;white-space:normal';
    dlg.addEventListener('close',()=>{preview.width=preview.height=1;dlg.remove();resolve(answer)},{once:true});
    dlg.showModal();update();
   });
