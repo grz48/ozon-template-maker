@@ -2983,11 +2983,11 @@ function openOriginalLibrary(){
  const catalogBox=E('div','',dlg);catalogBox.className='fbsLine';catalogBox.hidden=true;
  const rows=E('div','',dlg);rows.className='fbsLibraryRows';const more=B(dlg,'Показать ещё',()=>{limit+=24;render(false)});more.hidden=true;
  let entries=[],manifest=null,limit=24,seq=0,urls=[],loading=false,closed=false,backupBusyLocal=false,manifestFolder=null;
- let catalogSeq=0,catalogTimer=null,catalogQuery='',catalogResult=null,catalogMessage='',catalogPending=false,catalogAttaching=false;
+ let catalogSeq=0,catalogTimer=null,catalogQuery='',catalogResult=null,catalogMessage='',catalogPending=false,catalogAttaching=false,catalogAttachError='';
  const live=()=>!closed&&dlg.open&&c===ptClient()&&c===viewClient&&!window.backupRestoring;
  function clearUrls(){for(const url of urls)URL.revokeObjectURL(url);urls=[]}
  function resetCatalogSearch(){
-  clearTimeout(catalogTimer);catalogSeq++;catalogQuery='';catalogResult=null;catalogMessage='';catalogPending=false;
+  clearTimeout(catalogTimer);catalogSeq++;catalogQuery='';catalogResult=null;catalogMessage='';catalogPending=false;catalogAttachError='';
  }
  function catalogEligible(q){return !!q&&!libraryOrderMatches(q,records).length&&!entries.some(m=>m.article===q)}
  function renderCatalog(){
@@ -3002,15 +3002,15 @@ function openOriginalLibrary(){
    E('p',item.name,catalogBox);
    E('small','Артикул: '+item.article+(item.productId?' · Product ID: '+item.productId:'')+' · Нет оригинала в локальной базе',catalogBox);
    if(item.photo){const im=E('img','',catalogBox);im.src=item.photo;im.alt='Первый слайд товара Ozon';im.referrerPolicy='no-referrer';im.loading='lazy';im.style='display:block;max-width:130px;max-height:160px;object-fit:contain;margin:8px 0';im.onerror=()=>{im.hidden=true}}
-   const note=E('p','Можно добавить оригинал заранее, не дожидаясь заказа. Фото карточки не будет использовано для печати.',catalogBox);
+   const note=E('p',catalogAttachError||'Можно добавить оригинал заранее, не дожидаясь заказа. Фото карточки не будет использовано для печати.',catalogBox);
    const line={p:{offer_id:item.article,name:item.name}};
    attachOriginal(c,line,catalogBox,async()=>{
     if(!live())return;
     catalogAttaching=false;resetCatalogSearch();manifest=null;backupInfo.textContent='База изменилась. Проверьте копию.';await load();
-   },e=>{catalogAttaching=false;note.textContent='Ошибка: '+e.message});
+   },e=>{catalogAttaching=false;catalogAttachError='Ошибка: '+e.message;note.textContent=catalogAttachError});
    const input=catalogBox.querySelector('input[type=file]');input.hidden=true;
    const originalChange=input.onchange;
-   input.onchange=async()=>{if(!input.files?.length)return;catalogAttaching=true;try{await originalChange()}finally{catalogAttaching=false;if(live())renderCatalog()}};
+   input.onchange=async()=>{if(!input.files?.length)return;catalogAttaching=true;catalogAttachError='';try{await originalChange()}finally{catalogAttaching=false;if(live())renderCatalog()}};
    const add=B(catalogBox,'Добавить оригинал заранее',()=>{if(live()&&!input.disabled)input.click()});add.className='primary';
    return;
   }
@@ -3073,10 +3073,10 @@ function openOriginalLibrary(){
    }
   }
   saveNotice.textContent=originalBackupNotices.get(c)||'';
-  count.textContent='Найдено: '+found.length+' из '+entries.length+(found.length>limit?' · показано '+limit:'');
+  count.textContent='В базе оригиналов: '+found.length+' из '+entries.length+(found.length>limit?' · показано '+limit:'');
   filterToggle.textContent='Фильтры'+(cat.value!=='*'||order.value!=='recent'?' · выбраны':'');
   stats.textContent=entries.length+' оригиналов · '+librarySize(entries.reduce((n,m)=>n+(Number(m.size)||0),0))+' по привязкам (фактический объём — в анализе базы)';
-  if(!found.length&&!posts.length)E('p',entries.length?'Нет совпадений по фильтру.':'В этом магазине ещё нет сохранённых оригиналов.',rows);
+  if(!found.length&&!posts.length&&!catalogEligible(search.value.trim()))E('p',entries.length?'Нет совпадений по фильтру.':'В этом магазине ещё нет сохранённых оригиналов.',rows);
   const jobs=[];
   for(const m of found.slice(0,limit)){
    const row=E('div','',rows);row.className='fbsLibraryRow';const pic=E('img','',row);pic.className='fbsLibraryThumb';pic.alt='Оригинал…';pic.loading='lazy';pic.tabIndex=0;pic.setAttribute('role','button');pic.setAttribute('aria-label','Открыть оригинал '+m.article);
