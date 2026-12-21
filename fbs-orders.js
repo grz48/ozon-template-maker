@@ -2751,6 +2751,22 @@ async function recoverLibraryOriginals(c,folder,select,guard=()=>{}){
  }
  return {restored,errors};
 }
+function catalogOriginalMatch(data,article){
+ const items=data?.items??data?.result?.items;
+ if(!Array.isArray(items))throw Error('Ozon не вернул список товаров');
+ const exact=items.filter(x=>String(x?.offer_id??'')===article);
+ if(exact.length>1)throw Error('Ozon вернул несколько товаров с этим артикулом');
+ if(!exact.length)return null;
+ const item=exact[0];
+ return {article,name:String(item.name||article),productId:String(item.id??item.product_id??''),photo:selectCardPhoto(item),model:String(item.model_info?.model_id??'')};
+}
+async function fetchCatalogOriginal(c,article,token){
+ photoGuard(c,token);
+ if(!token)throw Error('Подключите Ozon Seller в настройках');
+ const data=await catalogApi('/v3/product/info/list',{offer_id:[article]},{client:c,key:token},AbortSignal.timeout(30000));
+ photoGuard(c,token);
+ return catalogOriginalMatch(data,article);
+}
 function openOriginalLibrary(){
  changeClient();const c=viewClient;
  if(!c||c!==ptClient()){setStatus('Сначала подключите магазин Ozon');return}
@@ -2771,7 +2787,7 @@ function openOriginalLibrary(){
   panel.addEventListener('close',()=>panel.remove(),{once:true});panel.showModal();
   return {panel,report,unlock(){locked=false;close.disabled=false}};
  }
- const searchWrap=E('div','',top);searchWrap.className='fbsBulkSearch';const search=E('input','',searchWrap);search.type='text';search.placeholder='Название, артикул или заказ';search.setAttribute('aria-label','Поиск оригиналов');search.autocomplete='off';const clear=B(searchWrap,'×',()=>{search.value='';render(true);search.focus()});clear.setAttribute('aria-label','Очистить поиск');clear.hidden=true;
+ const searchWrap=E('div','',top);searchWrap.className='fbsBulkSearch';const search=E('input','',searchWrap);search.type='text';search.placeholder='Название, артикул или заказ';search.setAttribute('aria-label','Поиск оригиналов');search.autocomplete='off';const clear=B(searchWrap,'×',()=>{search.value='';resetCatalogSearch();render(true);search.focus()});clear.setAttribute('aria-label','Очистить поиск');clear.hidden=true;
  const toolbar=E('div','',top);toolbar.className='fbsLibraryFilters';
  const filterToggle=B(toolbar,'Фильтры и сортировка',()=>{filters.hidden=!filters.hidden;filterToggle.setAttribute('aria-expanded',String(!filters.hidden))});
  filterToggle.setAttribute('aria-expanded','false');
@@ -2964,11 +2980,66 @@ function openOriginalLibrary(){
  B(extra,'История печати',()=>libraryPrintHistoryDialog(c));
  const refreshOrders=B(extra,'Обновить заказы',async()=>{refreshOrders.disabled=true;try{await sync(true);if(live())await load()}finally{refreshOrders.disabled=false}});
  async function updateStorage(){try{const e=await navigator.storage?.estimate?.();if(!live())return;if(!e||!e.quota){storageInfo.textContent='Лимит браузера недоступен';return}const usage=e.usage||0,percent=Math.round(100*usage/e.quota);storageInfo.textContent='Хранилище сайта: '+librarySize(usage)+' / '+librarySize(e.quota)+' · '+percent+'%'+(percent>=80?' · Внимание: мало места, проверьте резервную копию.':'')+' (оценка браузера)'}catch{if(live())storageInfo.textContent='Не удалось оценить хранилище'}}
+ const catalogBox=E('div','',dlg);catalogBox.className='fbsLine';catalogBox.hidden=true;
  const rows=E('div','',dlg);rows.className='fbsLibraryRows';const more=B(dlg,'Показать ещё',()=>{limit+=24;render(false)});more.hidden=true;
  let entries=[],manifest=null,limit=24,seq=0,urls=[],loading=false,closed=false,backupBusyLocal=false,manifestFolder=null;
+ let catalogSeq=0,catalogTimer=null,catalogQuery='',catalogResult=null,catalogMessage='',catalogPending=false,catalogAttaching=false;
  const live=()=>!closed&&dlg.open&&c===ptClient()&&c===viewClient&&!window.backupRestoring;
  function clearUrls(){for(const url of urls)URL.revokeObjectURL(url);urls=[]}
- dlg.addEventListener('close',()=>{closed=true;seq++;clearUrls();if(manage.open)manage.close();manage.remove();originalLibraryDialog=null;dlg.remove()},{once:true});
+ function resetCatalogSearch(){
+  clearTimeout(catalogTimer);catalogSeq++;catalogQuery='';catalogResult=null;catalogMessage='';catalogPending=false;
+ }
+ function catalogEligible(q){return !!q&&!libraryOrderMatches(q,records).length&&!entries.some(m=>m.article===q)}
+ function renderCatalog(){
+  const q=search.value.trim();
+  if(!live()||!catalogEligible(q)){catalogBox.hidden=true;catalogBox.replaceChildren();return}
+  catalogBox.hidden=false;
+  if(catalogAttaching)return;
+  catalogBox.replaceChildren();
+  if(catalogResult&&catalogQuery===q){
+   const item=catalogResult;
+   E('strong','Товар найден в каталоге Ozon',catalogBox);
+   E('p',item.name,catalogBox);
+   E('small','Артикул: '+item.article+(item.productId?' · Product ID: '+item.productId:'')+' · Нет оригинала в локальной базе',catalogBox);
+   if(item.photo){const im=E('img','',catalogBox);im.src=item.photo;im.alt='Первый слайд товара Ozon';im.referrerPolicy='no-referrer';im.loading='lazy';im.style='display:block;max-width:130px;max-height:160px;object-fit:contain;margin:8px 0';im.onerror=()=>{im.hidden=true}}
+   const note=E('p','Можно добавить оригинал заранее, не дожидаясь заказа. Фото карточки не будет использовано для печати.',catalogBox);
+   const line={p:{offer_id:item.article,name:item.name}};
+   attachOriginal(c,line,catalogBox,async()=>{
+    if(!live())return;
+    catalogAttaching=false;resetCatalogSearch();manifest=null;backupInfo.textContent='База изменилась. Проверьте копию.';await load();
+   },e=>{catalogAttaching=false;note.textContent='Ошибка: '+e.message});
+   const input=catalogBox.querySelector('input[type=file]');input.hidden=true;
+   const originalChange=input.onchange;
+   input.onchange=async()=>{if(!input.files?.length)return;catalogAttaching=true;try{await originalChange()}finally{catalogAttaching=false;if(live())renderCatalog()}};
+   const add=B(catalogBox,'Добавить оригинал заранее',()=>{if(live()&&!input.disabled)input.click()});add.className='primary';
+   return;
+  }
+  E('small',catalogQuery===q&&catalogMessage?catalogMessage:'Нет точного совпадения в базе? Найдите товар по артикулу в каталоге Ozon.',catalogBox);
+  const button=B(catalogBox,catalogPending?'Ищем товар…':'Найти товар на Ozon',()=>{clearTimeout(catalogTimer);void searchCatalog()});button.disabled=catalogPending;button.className='primary';
+ }
+ async function searchCatalog(){
+  const q=search.value.trim();
+  if(!live()||!catalogEligible(q)||catalogAttaching)return;
+  if(catalogPending&&catalogQuery===q)return;
+  const pass=++catalogSeq,token=$('sellerToken').value.trim();
+  catalogQuery=q;catalogResult=null;catalogMessage='Ищем точный артикул в каталоге Ozon…';catalogPending=true;renderCatalog();
+  const current=()=>live()&&pass===catalogSeq&&search.value.trim()===q&&catalogEligible(q);
+  try{
+   const item=await fetchCatalogOriginal(c,q,token);
+   if(!current())return;
+   catalogResult=item;catalogMessage=item?'':'Товар с таким артикулом не найден. Проверьте именно артикул продавца, а не SKU или Product ID.';
+  }catch(e){if(current())catalogMessage='Поиск Ozon: '+e.message}
+  finally{if(pass===catalogSeq){catalogPending=false;if(live())renderCatalog()}}
+ }
+ function scheduleCatalogSearch(){
+  clearTimeout(catalogTimer);
+  if(catalogAttaching)return;
+  resetCatalogSearch();renderCatalog();
+  const q=search.value.trim();
+  // Automatic exact lookup for likely article codes; names use explicit lookup.
+  if(catalogEligible(q)&&/^[0-9]{6,}$/.test(q))catalogTimer=setTimeout(()=>{if(live()&&search.value.trim()===q)void searchCatalog()},750);
+ }
+ dlg.addEventListener('close',()=>{closed=true;seq++;resetCatalogSearch();clearUrls();if(manage.open)manage.close();manage.remove();originalLibraryDialog=null;dlg.remove()},{once:true});
  function render(reset){
   if(reset){limit=24;if(document.activeElement!==search)dlg.scrollTop=0}const pass=++seq;clearUrls();rows.replaceChildren();clear.hidden=!search.value;
   if(!live()){count.textContent='Магазин изменился. Закройте окно.';more.hidden=true;return}
@@ -3024,7 +3095,7 @@ function openOriginalLibrary(){
    if(!posts.length&&!validRule(r))E('small','Настройте правило категории в разделе «Заказы».',info);
    jobs.push({m,pic,presence,print});
   }
-  more.hidden=found.length<=limit;
+  more.hidden=found.length<=limit;renderCatalog();
   let index=0;
   async function worker(){
    while(index<jobs.length&&live()&&pass===seq){
@@ -3093,7 +3164,7 @@ function openOriginalLibrary(){
   }catch(e){if(live()&&pass===recoverSeq&&search.value.trim()===q)saveNotice.textContent='Поиск в копии: '+e.message}
  }
  const delayedFilter=()=>{clearTimeout(filterTimer);recoverSeq++;filterTimer=setTimeout(()=>{if(search.isConnected){render(true);void recoverSearch()}},180)};
- search.oninput=()=>{filters.hidden=true;filterToggle.setAttribute('aria-expanded','false');delayedFilter()};cat.onchange=order.onchange=()=>render(true);search.onkeydown=e=>{if(e.key==='Escape'&&search.value){e.preventDefault();e.stopPropagation();search.value='';render(true)}};
+ search.oninput=()=>{filters.hidden=true;filterToggle.setAttribute('aria-expanded','false');delayedFilter();scheduleCatalogSearch()};cat.onchange=order.onchange=()=>render(true);search.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();clearTimeout(catalogTimer);void searchCatalog()}else if(e.key==='Escape'&&search.value){e.preventDefault();e.stopPropagation();search.value='';resetCatalogSearch();render(true)}};
  dlg.showModal();load();
 }
 async function openLibraryOriginal(c,initial,onChange){
