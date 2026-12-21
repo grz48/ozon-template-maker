@@ -39,7 +39,7 @@ function printColorSettingsKey(raw){return JSON.stringify(normalizePrintColor(ra
 function printColorSignature(raw){const p=normalizePrintColor(raw);return p.enabled&&printColorFields.some(([k])=>p[k]!==0)?JSON.stringify(p):''}
 async function printSourceHash(meta,rawHash=meta.sha256){
  const sig=printColorSignature(meta.printColor);
- return sig?originalHash(new Blob(['print-color-v1:',rawHash,':',sig])):rawHash;
+ return sig&&rawHash?originalHash(new Blob(['print-color-v1:',rawHash,':',sig])):rawHash;
 }
 function colorPixelEngine(raw){
  const p=normalizePrintColor(raw),active=!!printColorSignature(p);
@@ -2654,6 +2654,29 @@ function originalReplacePendingSplit(article,lines,journal,st){
  const accepted=epsonAcceptedTargets(journal);
  return journal.some(j=>!j.manual&&j.article===article&&j.partyId&&Number.isSafeInteger(j.totalRows)&&j.totalRows>j.copies&&['accepted','printed','uncertain'].includes(j.status)&&j.lines.some(l=>active.has(l.key)&&Math.max(Number(st[l.key]?.printed)||0,accepted.get(l.key)?.target||0)<l.target));
 }
+async function saveArticlePrintColor(c,m,blob,color,guard){
+ const k=key(c,m.article);
+ if(libraryWriting||bindingOriginals.has(k)||smallRun||smallTestDialog||libraryPrintDialog)throw Error('Закройте текущую подготовку или отправку листов');
+ if(printColorSettingsKey(m.printColor)===printColorSettingsKey(color))return {meta:m,changed:false};
+ libraryWriting=true;bindingOriginals.add(k);
+ try{
+  const check=()=>{guard();if(originalReplacePendingSplit(m.article,currentLines(c),epsonJournal(c),states(c)))throw Error('Сначала завершите незавершённый разделённый тираж этого артикула')};
+  check();await verifyLocalOriginal(m);check();
+  const next={...m,printColor:normalizePrintColor(color),colorUpdated:Date.now()};
+  const db=await openDb();check();
+  await new Promise((ok,no)=>{
+   const tx=db.transaction('meta','readwrite'),ms=tx.objectStore('meta'),req=ms.get(k);let error;
+   req.onsuccess=()=>{try{check();if(JSON.stringify(req.result)!==JSON.stringify(m))throw Error('Оригинал изменился в другой вкладке');ms.put(next)}catch(e){error=e;tx.abort()}};
+   tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(error||tx.error||Error('Не удалось сохранить цветокоррекцию'));
+  });
+  const saved=await dbRead('meta',k);
+  if(printColorSettingsKey(saved?.printColor)!==printColorSettingsKey(color))throw Error('Настройки не подтверждены');
+  await verifyLocalOriginal(next);
+  await refreshRegistry(c);
+  const backed=await confirmOriginalBackup(c,[next]);guard();
+  return {meta:next,changed:true,backed};
+ }finally{libraryWriting=false;bindingOriginals.delete(k)}
+}
 async function libraryReplace(c,m,file,old,guard){
  const k=key(c,m.article);
  if(bindingOriginals.has(k)||smallRun||smallTestDialog||libraryPrintDialog||libraryWriting)throw Error('Дождитесь окончания текущей подготовки или отправки листов');
@@ -3085,6 +3108,8 @@ async function openLibraryOriginal(c,initial,onChange){
  const status=E('p','Читаем оригинал…',dlg);status.setAttribute('role','status');
  const download=B(dlg,'Скачать оригинал',()=>{if(blob&&live())libraryDownload(blob,m.filename)});download.disabled=true;
  const printInfo=E('p','',dlg),backupStatus=E('p','',dlg);
+ const colorInfo=E('small','Цветокоррекция: выключена',dlg);
+ const colorButton=B(dlg,'Настройки цвета для печати',changeColor);colorButton.disabled=true;
  const verify=B(dlg,'Проверить файл в резервной копии',verifyCopy);verify.disabled=true;
  const historyBox=E('details','',dlg);historyBox.className='fbsLibraryReplace';E('summary','Предыдущие версии оригинала',historyBox);
  const historyPick=E('select','',historyBox);historyPick.setAttribute('aria-label','Предыдущая версия');historyBox.hidden=true;
@@ -3102,7 +3127,7 @@ async function openLibraryOriginal(c,initial,onChange){
  const guard=()=>{if(!live())throw Error('Магазин изменился или окно закрыто')};
  dlg.addEventListener('cancel',e=>{if(working)e.preventDefault()});
  dlg.addEventListener('close',()=>{closed=true;if(url)URL.revokeObjectURL(url);if(newUrl)URL.revokeObjectURL(newUrl);dlg.remove()},{once:true});
- function lock(on){working=on;close.disabled=on;picker.disabled=on||!blob;download.disabled=on||!blob;verify.disabled=on||!blob;replace.disabled=on||!blob||!selected;oldDownload.disabled=on}
+ function lock(on){working=on;close.disabled=on;picker.disabled=on||!blob;download.disabled=on||!blob;verify.disabled=on||!blob;replace.disabled=on||!blob||!selected;oldDownload.disabled=on;colorButton.disabled=on||!blob}
  async function load(){
   lock(true);
   try{
@@ -3111,9 +3136,23 @@ async function openLibraryOriginal(c,initial,onChange){
    if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(blob);original.src=url;original.hidden=false;original.onclick=()=>{const p=E('dialog','',document.body);p.className='fbsPhotoDialog';B(p,'Закрыть ×',()=>p.close());const im=E('img','',p);im.src=url;im.alt='Оригинал';p.addEventListener('close',()=>p.remove(),{once:true});p.showModal()};
    const sha=await originalHash(blob);guard();if(m.sha256&&sha!==m.sha256)throw Error('Контрольная сумма не совпадает');
    metaInfo.textContent='Артикул: '+m.article+' · '+(m.category||'Без категории')+' · '+m.filename+' · '+librarySize(blob.size)+' · Добавлен: '+time(m.created)+(m.updated?' · Изменён: '+time(m.updated):'');
+   colorInfo.textContent=printColorSignature(m.printColor)?'Цветокоррекция: применяется при печати':normalizePrintColor(m.printColor).enabled?'Цветокоррекция: включена, значения нейтральные':'Цветокоррекция: выключена';
    status.textContent='✓ Оригинал сохранён, контрольная сумма проверена';const versions=(m.previousOriginals||[m.previousOriginal]).filter(Boolean);historyBox.hidden=!versions.length;historyPick.replaceChildren();for(const p of versions)E('option',time(p.at)+' · '+p.filename,historyPick).value=p.sha256;
    try{printInfo.textContent=await libraryReady(m)}catch(e){printInfo.textContent='Проверка PNG: '+e.message}guard();
   }catch(e){if(live()){status.textContent=e.message;blob=null}}finally{lock(false)}
+ }
+ async function changeColor(){
+  if(working||!blob||!live())return;lock(true);
+  try{
+   const color=await editPrintColor(blob,m.printColor,'Цветокоррекция · '+m.article);guard();if(color===null)return;
+   const result=await saveArticlePrintColor(c,m,blob,color,guard);guard();m=result.meta;
+   await refreshRegistry(c);show();onChange();await load();
+   if(live()&&result.changed){
+    status.textContent='✓ Настройки цвета сохранены. Исходное изображение не изменено.';
+    backupStatus.textContent=result.backed?'✓ Настройки сохранены в резервной копии':'Настройки пока только в браузере. Дополните резервную копию.';
+   }
+  }catch(e){if(live())status.textContent='Цветокоррекция: '+e.message}
+  finally{lock(false);smallAutoSchedule()}
  }
  async function verifyCopy(){
   if(working||!blob||!live())return;lock(true);
