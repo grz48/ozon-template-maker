@@ -611,7 +611,7 @@ function layoutError(r){
  return '';
 }
 function planLine(q,r){if(!validRule(r)||!Number.isSafeInteger(q)||q<0)return null;const pieces=q*r.pack,sheets=Math.ceil(pieces/r.perSheet);return Number.isSafeInteger(pieces)&&Number.isSafeInteger(sheets)?{pieces,sheets}:null}
-function enrich(l,rules,st){const saved=st[l.key],snap=saved?.rule,categoryChanged=!!l.left&&(Number(l.m?.categoryChangedAt)||0)>(Number(saved?.at)||0),r=validRule(snap)&&!categoryChanged?snap:rules[categoryKey(l.m?.category||'')],plan=planLine(l.left,r);return {...l,r,plan,ready:!!(l.m&&plan),problem:!l.m?'Нет оригинала':!l.m.category&&!validRule(snap)?'Не назначена категория':!plan?'Не заданы правила печати':''}}
+function enrich(l,rules,st){const saved=st[l.key],snap=saved?.rule,categoryChanged=!!l.left&&(Number(l.m?.categoryChangedAt)||0)>(Number(saved?.at)||0),r=validRule(snap)&&!categoryChanged?snap:rules[categoryKey(l.m?.category||'')],plan=planLine(l.left,r);return {...l,r,plan,ready:!!(l.m&&plan),problem:!l.m?'Нет оригинала':!l.m.category&&(!validRule(snap)||categoryChanged)?'Не назначена категория':!plan?'Не заданы правила печати':''}}
 // Group only identical articles/SKUs with identical print profiles. Preserve allocations.
 function deadlineValue(v){const t=Date.parse(v);return Number.isFinite(t)?t:Infinity}
 function productionGroups(lines){
@@ -2823,7 +2823,7 @@ async function saveArticlePrintSettings(c,m,settings,guard){
  if(printSettingsKey(m)===printSettingsKey(next))return {meta:m,changed:false};
  libraryWriting=true;bindingOriginals.add(k);
  try{
-  const check=()=>{guard();if(originalReplacePendingSplit(m.article,currentLines(c),epsonJournal(c),states(c)))throw Error('Сначала завершите незавершённый разделённый тираж этого артикула')};
+  const check=()=>{guard();if(categoryChanged&&!printCategories(c).includes(next.category))throw Error('Категория больше недоступна');if(originalReplacePendingSplit(m.article,currentLines(c),epsonJournal(c),states(c)))throw Error('Сначала завершите незавершённый разделённый тираж этого артикула')};
   check();await verifyLocalOriginal(m);check();
   next.printSettingsUpdated=Date.now();if(categoryChanged)next.categoryChangedAt=next.printSettingsUpdated;
   const db=await openDb();check();
