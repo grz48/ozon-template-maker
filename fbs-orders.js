@@ -3539,30 +3539,33 @@ function auditProductExport(x){
  let controller=null,all=[],limit=20,closed=false,owner='',ownerKey='',exportReady=false,exportSummary=null;
  const reviewed=new Map();let draftDialog=null,printOptions=[];
 
- // FBS 90: local-only photo audit, unmodified source image bytes, ZIP STORE.
+ // FBS 91: sequential local ZIP downloads; original image bytes preserved.
  const photoPanel=E('details');status.after(photoPanel);photoPanel.hidden=true;
  E('summary','Выгрузка фотографий для проверки',photoPanel);
- E('small','Только фото карточек Ozon и характеристики. Без ключей, заказов и оригиналов. Файлы сохраняются на устройство.',photoPanel).style='display:block';
+ E('small','Выберите товары и размер партии. Архивы будут подготовлены и переданы браузеру на скачивание по порядку.',photoPanel).style='display:block';
  const photoScope=E('select','',photoPanel);photoScope.style='width:100%';
  for(const [v,t] of [['missingLabels','Этикетки без оригинала'],['allLabels','Все бутылочные этикетки'],['all','Весь каталог']])E('option',t,photoScope).value=v;
  const photoSize=E('select','',photoPanel);for(const n of [20,50,100])E('option',n+' товаров в партии',photoSize).value=String(n);
- const photoPart=E('select','',photoPanel);photoPart.style='width:100%';
- const photoMsg=E('small','',photoPanel);photoMsg.style='display:block';photoMsg.setAttribute('role','status');
- const photoPrepare=B(photoPanel,'Подготовить ZIP',()=>void preparePhotoZip());
+ const photoMsg=E('small','',photoPanel);photoMsg.style='display:block;margin:6px 0';photoMsg.setAttribute('role','status');
+ const photoProgress=E('progress','',photoPanel);photoProgress.style='width:100%';photoProgress.hidden=true;
+ const photoAll=B(photoPanel,'Скачать всё',()=>void downloadPhotoBatches(true));photoAll.classList.add('primary');
  const photoCancel=B(photoPanel,'Стоп',()=>photoAbort?.abort());photoCancel.hidden=true;
- const photoSave=B(photoPanel,'Скачать ZIP',()=>{if(photoBlob)savePhotoFile(photoBlob,photoFileName)});photoSave.disabled=true;
- const photoLinks=B(photoPanel,'Скачать ссылки и характеристики (JSON)',()=>{if(!photoValid()||photoAbort)return;const b=photoBatch();savePhotoFile(new Blob([JSON.stringify({format:'ozon-image-audit-links-v1',scope:photoScope.value,part:Number(photoPart.value),products:b.map(x=>({...auditProductExport(x),image_url:x.photo||null}))},null,2)],{type:'application/json'}),photoName('json'));});
+ const photoExtra=E('details','',photoPanel);E('summary','Отдельная партия / повторное скачивание',photoExtra);
+ const photoPart=E('select','',photoExtra);photoPart.style='width:100%';
+ const photoOne=B(photoExtra,'Скачать выбранную партию',()=>void downloadPhotoBatches(false));
+ const photoSave=B(photoExtra,'Повторить скачивание последнего ZIP',()=>{if(photoValid()&&!photoAbort&&photoBlob)savePhotoFile(photoBlob,photoFileName)});photoSave.hidden=true;
+ const photoLinks=B(photoExtra,'Скачать ссылки и характеристики (JSON)',()=>{if(!photoValid()||photoAbort)return;const n=Number(photoSize.value),p=Number(photoPart.value),b=photoList().slice((p-1)*n,p*n);if(!b.length)return;savePhotoFile(new Blob([JSON.stringify({format:'ozon-image-audit-links-v1',scope:photoScope.value,part:p,products:b.map(x=>({...auditProductExport(x),image_url:x.photo||null}))},null,2)],{type:'application/json'}),photoName(photoScope.value,n,p,1,'json'));});
+ E('small','Если браузер спросит разрешение на скачивание нескольких файлов, разрешите. При блокировке повторите нужную партию. При ошибках CDN доступны ссылки в manifest.json.',photoPanel).style='display:block';
  let photoAbort=null,photoBlob=null,photoFileName='';
  function photoValid(){return !closed&&exportReady&&!controller&&owner===$('sellerClient').value.trim()&&ownerKey===$('sellerToken').value.trim();}
  function photoList(){return all.filter(x=>photoScope.value==='all'||(!['other','unread'].includes(x.kind)&&(photoScope.value==='allLabels'||x.original===false))).sort((a,b)=>a.id.localeCompare(b.id,'en',{numeric:true}));}
- function photoBatch(){const n=Number(photoSize.value),p=Number(photoPart.value);return photoList().slice((p-1)*n,p*n);}
- function photoName(ext){return 'ozon-images-'+photoScope.value+'-'+photoSize.value+'-part-'+String(photoPart.value).padStart(3,'0')+'.'+ext;}
- function clearPhotoZip(){photoBlob=null;photoFileName='';photoSave.disabled=true;}
- function photoSync(){const ok=photoValid();photoPanel.hidden=!ok&&!photoAbort;photoPrepare.disabled=!ok||!!photoAbort||!photoBatch().length;photoLinks.disabled=photoPrepare.disabled;photoScope.disabled=photoSize.disabled=photoPart.disabled=!!photoAbort;photoCancel.hidden=!photoAbort;}
- function photoReset(){photoAbort?.abort();clearPhotoZip();photoPanel.hidden=true;photoPart.replaceChildren();photoMsg.textContent='';}
- function photoOptions(){clearPhotoZip();photoPart.replaceChildren();const l=photoList().length,n=Number(photoSize.value);for(let i=1;i<=Math.ceil(l/n);i++)E('option','Партия '+i+' · '+((i-1)*n+1)+'–'+Math.min(i*n,l)+' из '+l,photoPart).value=String(i);photoMsg.textContent='Товаров: '+l+' · '+Math.ceil(l/n)+' партий';photoSync();}
- photoScope.onchange=photoSize.onchange=photoOptions;photoPart.onchange=()=>{clearPhotoZip();photoMsg.textContent='В партии: '+photoBatch().length+' товаров';photoSync()};
- function savePhotoFile(blob,name){const url=URL.createObjectURL(blob),a=E('a','',document.body);a.href=url;a.download=name;a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
+ function photoName(scope,n,p,volume,ext){return 'ozon-images-'+scope+'-'+n+'-part-'+String(p).padStart(3,'0')+(volume>1?'-vol-'+String(volume).padStart(2,'0'):'')+'.'+ext;}
+ function clearPhotoZip(){photoBlob=null;photoFileName='';photoSave.hidden=true;photoSave.disabled=true;}
+ function photoSync(){const ok=photoValid(),busy=!!photoAbort,has=!!photoPart.options.length;photoPanel.hidden=!ok&&!busy;photoAll.disabled=photoOne.disabled=photoLinks.disabled=!ok||busy||!has;photoSave.disabled=!ok||busy||!photoBlob;photoScope.disabled=photoSize.disabled=photoPart.disabled=busy;photoCancel.hidden=!busy;}
+ function photoReset(){photoAbort?.abort();clearPhotoZip();photoPanel.hidden=true;photoPart.replaceChildren();photoMsg.textContent='';photoProgress.hidden=true;}
+ function photoOptions(){clearPhotoZip();photoPart.replaceChildren();const l=photoList().length,n=Number(photoSize.value),count=Math.ceil(l/n);for(let i=1;i<=count;i++)E('option','Партия '+i+' · '+((i-1)*n+1)+'–'+Math.min(i*n,l)+' из '+l,photoPart).value=String(i);photoMsg.textContent='Товаров: '+l+' · архивов: '+count+' (доп. тома при большом размере)';photoProgress.hidden=true;photoSync();}
+ photoScope.onchange=photoSize.onchange=photoOptions;photoPart.onchange=()=>{photoSync()};
+ function savePhotoFile(blob,name){const url=URL.createObjectURL(blob),a=E('a','',document.body);a.href=url;a.download=name;try{a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}}
  function photoZip(entries){
  const enc=new TextEncoder(),table=new Uint32Array(256);for(let i=0;i<256;i++){let c=i;for(let j=0;j<8;j++)c=c&1?0xedb88320^(c>>>1):c>>>1;table[i]=c>>>0;}
  const chunks=[],central=[];let offset=0,centralSize=0;
@@ -3571,26 +3574,49 @@ function auditProductExport(x){
  const c=new Uint8Array(46+name.length),v=new DataView(c.buffer);v.setUint32(0,0x02014b50,true);v.setUint16(4,20,true);v.setUint16(6,20,true);v.setUint16(8,0x800,true);v.setUint16(14,0x21,true);v.setUint32(16,crc,true);v.setUint32(20,data.length,true);v.setUint32(24,data.length,true);v.setUint16(28,name.length,true);v.setUint32(42,offset,true);c.set(name,46);chunks.push(l,data);central.push(c);offset+=l.length+data.length;centralSize+=c.length;}
  const end=new Uint8Array(22),v=new DataView(end.buffer);v.setUint32(0,0x06054b50,true);v.setUint16(8,entries.length,true);v.setUint16(10,entries.length,true);v.setUint32(12,centralSize,true);v.setUint32(16,offset,true);return new Blob([...chunks,...central,end],{type:'application/zip'});
  }
- async function preparePhotoZip(){
- if(!photoValid()||photoAbort)return;clearPhotoZip();const batch=photoBatch();if(!batch.length)return;
- const ac=new AbortController();photoAbort=ac;const signal=ac.signal,scope=photoScope.value,part=Number(photoPart.value),name=photoName('zip'),entries=[],products=[];let bytes=0,ok=0;
- const guard=()=>{if(signal.aborted||!photoValid())throw Error('Выгрузка остановлена или магазин изменился');};photoSync();start.disabled=true;
- try{for(const x of batch){guard();const record={...auditProductExport(x),image_url:x.photo||null,image_file:null,image_width:null,image_height:null,image_bytes:null,image_error:null};photoMsg.textContent='Фото '+(products.length+1)+' / '+batch.length+' · скачано '+ok;
+ async function downloadPhotoBatches(every){
+ if(!photoValid()||photoAbort)return;
+ const list=photoList(),n=Number(photoSize.value),scope=photoScope.value,total=Math.ceil(list.length/n),first=every?1:Number(photoPart.value),last=every?total:first;
+ if(!total||first<1||first>total)return;
+ clearPhotoZip();const ac=new AbortController();photoAbort=ac;const signal=ac.signal;
+ const guard=()=>{if(signal.aborted||!photoValid())throw Error('Выгрузка остановлена или магазин изменился');};
+ const wanted=Math.min(last*n,list.length)-(first-1)*n;
+ let processed=0,downloaded=0,failed=0,issued=0,complete=0,active=first;
+ photoProgress.max=wanted;photoProgress.value=0;photoProgress.hidden=false;photoSync();start.disabled=true;
+ const pause=()=>new Promise(resolve=>setTimeout(resolve,650));
+ try{
+ for(let part=first;part<=last;part++){
+ guard();active=part;photoPart.value=String(part);
+ const batch=list.slice((part-1)*n,part*n);let entries=[],products=[],bytes=0,ok=0,volume=1;
+ async function flush(finalVolume){
+ guard();const manifest={format:'ozon-image-audit-batch-v1',created_at:new Date().toISOString(),scope,part,total_parts:total,volume,final_volume:finalVolume,batch_size:n,catalog_count:all.length,product_count:products.length,downloaded_count:ok,missing_count:products.length-ok,products};
+ entries.push({name:'manifest.json',data:new TextEncoder().encode(JSON.stringify(manifest,null,2))});
+ const blob=photoZip(entries),name=photoName(scope,n,part,volume,'zip');
+ guard();savePhotoFile(blob,name);photoBlob=blob;photoFileName=name;photoSave.hidden=false;issued++;volume++;entries=[];products=[];bytes=0;ok=0;
+ photoMsg.textContent='Передано браузеру архивов: '+issued+' · партия '+part+' / '+total+' · фото '+downloaded+' / '+wanted;
+ await pause();
+ }
+ for(let index=0;index<batch.length;index++){
+ guard();const x=batch[index],record={...auditProductExport(x),image_url:x.photo||null,image_file:null,image_width:null,image_height:null,image_bytes:null,image_error:null};
+ photoMsg.textContent='Партия '+part+' / '+total+' · товар '+(index+1)+' / '+batch.length+' · всего '+processed+' / '+wanted+' · архивов: '+issued;
  if(!x.photo)record.image_error='Нет ссылки на главное фото';
  else {const single=new AbortController(),abort=()=>single.abort(),timer=setTimeout(abort,20000);signal.addEventListener('abort',abort,{once:true});try{
  const res=await fetch(x.photo,{signal:single.signal,credentials:'omit',referrerPolicy:'no-referrer',mode:'cors'});if(!res.ok)throw Error('HTTP '+res.status);
  const blob=await res.blob();guard();if(!blob.size||blob.size>40*1024*1024)throw Error('Недопустимый размер файла');
  const data=new Uint8Array(await blob.arrayBuffer());guard();let ext='';
  if(data[0]===255&&data[1]===216&&data[2]===255)ext='jpg';else if(data[0]===137&&data[1]===80&&data[2]===78&&data[3]===71)ext='png';else if(String.fromCharCode(...data.slice(0,4))==='RIFF'&&String.fromCharCode(...data.slice(8,12))==='WEBP')ext='webp';else if(String.fromCharCode(...data.slice(0,3))==='GIF')ext='gif';else if(String.fromCharCode(...data.slice(4,12)).includes('ftypavif'))ext='avif';else throw Error('Ответ не является поддерживаемым изображением');
- if(bytes+data.length>38*1024*1024)throw Error('Лимит партии 38 МБ: выберите меньше товаров или скачайте ссылки');
+ if(bytes+data.length>38*1024*1024&&products.length){guard();await flush(false);guard();}
  try{const bitmap=await createImageBitmap(blob);record.image_width=bitmap.width;record.image_height=bitmap.height;bitmap.close();}catch{ /* original bytes remain available */ }
  guard();const article=String(x.article||'').replace(/[^A-Za-z0-9_-]/g,'_').slice(0,80)||'article';const file='images/'+article+'_'+x.id+'.'+ext;entries.push({name:file,data});record.image_file=file;record.image_bytes=data.length;bytes+=data.length;ok++;
  }catch(e){guard();record.image_error=e.name==='AbortError'?'Тайм-аут скачивания':String(e.message||e); }finally{clearTimeout(timer);signal.removeEventListener('abort',abort);}}
- products.push(record);}
- guard();const manifest={format:'ozon-image-audit-batch-v1',created_at:new Date().toISOString(),scope,part,batch_size:Number(photoSize.value),catalog_count:all.length,product_count:products.length,downloaded_count:ok,missing_count:products.length-ok,products};entries.push({name:'manifest.json',data:new TextEncoder().encode(JSON.stringify(manifest,null,2))});photoBlob=photoZip(entries);photoFileName=name;photoSave.disabled=false;
- photoMsg.textContent='Готово: '+ok+' / '+products.length+' фото · '+(photoBlob.size/1048576).toFixed(1)+' МБ. '+(ok<products.length?'Ошибки записаны в manifest.json; при блокировке CDN скачайте JSON со ссылками. ':'')+'Нажмите «Скачать ZIP».';
- }catch(e){clearPhotoZip();if(!closed)photoMsg.textContent='Выгрузка не завершена: '+e.message;}
- finally{photoAbort=null;if(!closed){start.disabled=!!controller;photoSync();}}
+
+ products.push(record);processed++;if(record.image_file)downloaded++;else failed++;photoProgress.value=processed;
+ }
+ guard();if(products.length)await flush(true);guard();complete++;
+ }
+ photoMsg.textContent='Готово: партий '+complete+' / '+(last-first+1)+' · архивов передано браузеру '+issued+' · фото '+downloaded+' / '+wanted+' · ошибок '+failed+'. Проверьте папку загрузок.'+(failed?' Сведения об ошибках в manifest.json.':'');
+ }catch(e){if(!closed&&photoValid())photoMsg.textContent='Остановлено: '+complete+' завершённых партий, '+issued+' архивов передано браузеру. Текущая партия '+active+'; её можно скачать повторно. '+String(e.message||e);}
+ finally{photoAbort=null;if(!closed){start.disabled=!!controller;if(!photoValid()){clearPhotoZip();photoProgress.hidden=true;}photoSync();}}
  }
 
  function resetExport(){exportReady=false;exportSummary=null;exportButton.disabled=true;photoReset();}
