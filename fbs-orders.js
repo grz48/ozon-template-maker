@@ -54,33 +54,38 @@ function colorPixelEngine(raw){
   return [clamp(y+(r-y)*sat+p.red*.65+temperature),clamp(y+(g-y)*sat+p.green*.65),clamp(y+(b-y)*sat+p.blue*.65-temperature)];
  }};
 }
+// Both preview and print read immutable input pixels. Only one complete preview is painted.
+function colorTransformBlock(d,o,w,h,top,y,n,engine){
+ if(!engine.active){o.set(d.subarray((y-top)*w*4,(y-top+n)*w*4));return}
+ for(let j=0;j<n;j++)for(let x=0;x<w;x++){
+  const yy=y+j,at=((yy-top)*w+x)*4,to=(j*w+x)*4;
+  let r=d[at],g=d[at+1],b=d[at+2];
+  if(engine.sharp&&x>0&&x<w-1&&yy>0&&yy<h-1&&d[at+3]===255&&d[at-1]===255&&d[at+7]===255&&d[at-w*4+3]===255&&d[at+w*4+3]===255){
+   const k=engine.sharp,blur=i=>(d[i-4]+d[i+4]+d[i-w*4]+d[i+w*4])/4;
+   r+=k*(r-blur(at));g+=k*(g-blur(at+1));b+=k*(b-blur(at+2));
+  }
+  const v=engine.pixel(r,g,b);o[to]=v[0];o[to+1]=v[1];o[to+2]=v[2];o[to+3]=d[at+3];
+ }
+}
 function colorCanvas(canvas,source,raw){
  const ctx=canvas.getContext('2d',{willReadFrequently:true});
  ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(source,0,0,canvas.width,canvas.height);
  const engine=colorPixelEngine(raw);if(!engine.active)return;
  const w=canvas.width,h=canvas.height;
- // Small row strips keep peak memory bounded even for A3 sources.
- // Read all pixels from an unmodified source when sharpening to avoid tile seams.
  let base=null,bctx=null;
  try{
- if(engine.sharp){base=document.createElement('canvas');base.width=w;base.height=h;bctx=base.getContext('2d',{willReadFrequently:true});bctx.drawImage(canvas,0,0)}
- const reader=bctx||ctx;
- for(let y=0;y<h;y+=64){
-  const n=Math.min(64,h-y),top=engine.sharp?Math.max(0,y-1):y,bottom=engine.sharp?Math.min(h,y+n+1):y+n;
-  const block=reader.getImageData(0,top,w,bottom-top),d=block.data;
-  const out=ctx.createImageData(w,n),o=out.data;
-  for(let j=0;j<n;j++)for(let x=0;x<w;x++){
-   const yy=y+j,at=((yy-top)*w+x)*4,to=(j*w+x)*4;
-   let r=d[at],g=d[at+1],b=d[at+2];
-   if(engine.sharp&&x>0&&x<w-1&&yy>0&&yy<h-1&&d[at+3]===255&&d[at-1]===255&&d[at+7]===255&&d[at-w*4+3]===255&&d[at+w*4+3]===255){
-    const k=engine.sharp,blur=i=>(d[i-4]+d[i+4]+d[i-w*4]+d[i+w*4])/4;
-    r+=k*(r-blur(at));g+=k*(g-blur(at+1));b+=k*(b-blur(at+2));
-   }
-   const v=engine.pixel(r,g,b);o[to]=v[0];o[to+1]=v[1];o[to+2]=v[2];o[to+3]=d[at+3];
+  if(engine.sharp){base=document.createElement('canvas');base.width=w;base.height=h;bctx=base.getContext('2d',{willReadFrequently:true});bctx.drawImage(canvas,0,0)}
+  const reader=bctx||ctx;
+  for(let y=0;y<h;y+=64){
+   const n=Math.min(64,h-y),top=engine.sharp?Math.max(0,y-1):y,bottom=engine.sharp?Math.min(h,y+n+1):y+n;
+   const block=reader.getImageData(0,top,w,bottom-top),out=ctx.createImageData(w,n);
+   colorTransformBlock(block.data,out.data,w,h,top,y,n,engine);
+   ctx.putImageData(out,0,y);
   }
-  ctx.putImageData(out,0,y);
- }
  }finally{if(base)base.width=base.height=1}
+}
+function colorPreviewPixels(original,out,w,h,raw){
+ colorTransformBlock(original,out,w,h,0,0,h,colorPixelEngine(raw));
 }
 async function correctedPrintSource(source,meta){
  if(!printColorSignature(meta.printColor))return source;
@@ -95,32 +100,44 @@ async function correctedPrintSource(source,meta){
 async function editPrintColor(blob,initial,title='Цветокоррекция для печати'){
  const bitmap=await createImageBitmap(blob);let dlg,base;
  try{
-  const scale=Math.min(1,720/Math.max(bitmap.width,bitmap.height));
-  base=document.createElement('canvas');base.width=Math.max(1,Math.round(bitmap.width*scale));base.height=Math.max(1,Math.round(bitmap.height*scale));base.getContext('2d').drawImage(bitmap,0,0,base.width,base.height);bitmap.close();
+  const scale=Math.min(1,480/Math.max(bitmap.width,bitmap.height));
+  base=document.createElement('canvas');base.width=Math.max(1,Math.round(bitmap.width*scale));base.height=Math.max(1,Math.round(bitmap.height*scale));const baseCtx=base.getContext('2d',{willReadFrequently:true});baseCtx.drawImage(bitmap,0,0,base.width,base.height);bitmap.close();
+  const originalPixels=baseCtx.getImageData(0,0,base.width,base.height);
   return await new Promise(resolve=>{
    dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog';dlg.style='width:min(94vw,720px);max-height:90dvh;overflow:auto;box-sizing:border-box';
    const h=E('div','',dlg);h.className='fbsBulkHead';E('h3',title,h);B(h,'Отмена ×',()=>dlg.close());
-   const p=normalizePrintColor(initial);let answer=null,frame=0,showBefore=false,validPreview=false;
+   const p=normalizePrintColor(initial);let answer=null,showBefore=false,validPreview=false,lastPreviewKey='';
    const previewBox=E('div','',dlg);previewBox.style='position:sticky;top:0;z-index:2;background:var(--panel,#20232e);padding:6px 0';
-   const preview=E('canvas','',previewBox);preview.width=base.width;preview.height=base.height;preview.style='display:block;width:100%;height:auto;max-height:32dvh;object-fit:contain;background:white';
+   const preview=E('canvas','',previewBox);preview.width=base.width;preview.height=base.height;preview.style='display:block;width:auto;height:auto;max-width:100%;max-height:29dvh;object-fit:contain;background:transparent;margin:0 auto';
+   const previewCtx=preview.getContext('2d',{willReadFrequently:true}),previewPixels=previewCtx.createImageData(base.width,base.height);
    const compare=B(previewBox,'Показать оригинал (до)',()=>{showBefore=!showBefore;compare.textContent=showBefore?'Показать результат (после)':'Показать оригинал (до)';update()});
    const en=E('label','',dlg),enabled=E('input','',en);enabled.type='checkbox';enabled.checked=p.enabled;en.append(' Применять при печати');
    E('small','Исходный файл не меняется. Предпросмотр показывает изменение изображения, а не точную имитацию бумаги и принтера.',dlg);
    const fields=[],msg=E('p','',dlg);msg.setAttribute('role','status');
    const save=B(dlg,'Сохранить настройки',()=>{if(!validPreview)return;answer=normalizePrintColor(p);dlg.close()});save.className='primary';
-   const update=()=>{validPreview=false;save.disabled=true;if(frame)cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>{frame=0;try{colorCanvas(preview,base,showBefore?{enabled:false}:p);validPreview=true;save.disabled=false;msg.textContent=showBefore?'До коррекции':p.enabled?'После коррекции':'Коррекция выключена'}catch(e){msg.textContent='Ошибка предпросмотра: '+e.message}})};
+   const update=()=>{
+    const raw=showBefore?{enabled:false}:p,key=printColorSettingsKey(raw);
+    if(validPreview&&lastPreviewKey===key){msg.textContent=showBefore?'До коррекции':p.enabled?'После коррекции':'Коррекция выключена';return}
+    validPreview=false;save.disabled=true;
+    try{
+     colorPreviewPixels(originalPixels.data,previewPixels.data,base.width,base.height,raw);
+     previewCtx.putImageData(previewPixels,0,0);
+     lastPreviewKey=key;validPreview=true;save.disabled=false;
+     msg.textContent=showBefore?'До коррекции':p.enabled?'После коррекции':'Коррекция выключена';
+    }catch(e){msg.textContent='Ошибка предпросмотра: '+e.message}
+   };
    for(const [k,label] of printColorFields){
     const wrap=E('label','',dlg);wrap.style='display:block;margin:10px 0';
-    const text=E('span','',wrap),slider=E('input','',wrap);slider.type='range';slider.min=k==='sharpness'?'0':'-100';slider.max='100';slider.step='1';slider.value=String(p[k]);slider.style='display:block;width:100%;touch-action:pan-y';slider.setAttribute('aria-label',label);
+    const text=E('span','',wrap),slider=E('input','',wrap);slider.type='range';slider.min=k==='sharpness'?'0':'-100';slider.max='100';slider.step='1';slider.value=String(p[k]);slider.style='display:block;width:100%;touch-action:pan-y;min-height:32px;height:32px;padding:0;margin:4px 0 10px;box-sizing:border-box';slider.setAttribute('aria-label',label);
     const draw=()=>{text.textContent=label+': '+(p[k]>0?'+':'')+p[k];slider.disabled=!p.enabled};fields.push({k,slider,draw});
-    slider.oninput=()=>{p[k]=Number(slider.value);showBefore=false;compare.textContent='Показать оригинал (до)';draw();update()};draw();
+    const change=()=>{p[k]=Number(slider.value);showBefore=false;compare.textContent='Показать оригинал (до)';update();draw()};slider.oninput=change;slider.onchange=change;draw();
    }
    enabled.onchange=()=>{p.enabled=enabled.checked;fields.forEach(f=>f.draw());save.textContent=p.enabled?'Сохранить настройки':'Сохранить без коррекции';update()};
    save.textContent=p.enabled?'Сохранить настройки':'Сохранить без коррекции';
    B(dlg,'Сбросить ползунки',()=>{for(const f of fields){p[f.k]=0;f.slider.value='0';f.draw()}showBefore=false;compare.textContent='Показать оригинал (до)';update()});
    // Move the save button below the controls as well as the sticky preview.
    dlg.append(save);save.style='width:100%;margin-top:10px';
-   dlg.addEventListener('close',()=>{if(frame)cancelAnimationFrame(frame);preview.width=preview.height=1;dlg.remove();resolve(answer)},{once:true});
+   dlg.addEventListener('close',()=>{preview.width=preview.height=1;dlg.remove();resolve(answer)},{once:true});
    dlg.showModal();update();
   });
  }finally{try{bitmap.close()}catch{}if(base)base.width=base.height=1;if(dlg?.isConnected)dlg.remove()}
