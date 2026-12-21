@@ -2549,9 +2549,16 @@ async function libraryReadManifest(folder){
  if(!raw||raw.format!=='ozon-backup'||![2,3].includes(raw.version))throw Error('Нет полной резервной копии оригиналов');
  return {date:raw.date,entries:new Map(validateBackupEntries(raw.fbsOriginals).map(m=>[m.key,m]))};
 }
+// A print mark belongs to an order, not to the original file. Only a still
+// unresolved split submission must retain its original until the rest is sent.
+function originalReplacePendingSplit(article,lines,journal,st){
+ const active=new Set(lines.filter(l=>l.p.offer_id===article&&l.left>0).map(l=>l.key));
+ const accepted=epsonAcceptedTargets(journal);
+ return journal.some(j=>!j.manual&&j.article===article&&j.partyId&&Number.isSafeInteger(j.totalRows)&&j.totalRows>j.copies&&['accepted','printed','uncertain'].includes(j.status)&&j.lines.some(l=>active.has(l.key)&&Math.max(Number(st[l.key]?.printed)||0,accepted.get(l.key)?.target||0)<l.target));
+}
 async function libraryReplace(c,m,file,old,guard){
  const k=key(c,m.article);
- if(bindingOriginals.has(k)||smallRun||smallTestDialog||libraryWriting)throw Error('Дождитесь окончания подготовки листов');
+ if(bindingOriginals.has(k)||smallRun||smallTestDialog||libraryPrintDialog||libraryWriting)throw Error('Дождитесь окончания текущей подготовки или отправки листов');
  libraryWriting=true;bindingOriginals.add(k);
  try{
   guard();if(!file?.size||!file.type.startsWith('image/'))throw Error('Выберите изображение');
@@ -2559,7 +2566,8 @@ async function libraryReplace(c,m,file,old,guard){
   const sha=await originalHash(file),oldHash=await originalHash(old);guard();
   if(m.sha256&&m.sha256!==oldHash)throw Error('Контрольная сумма старого оригинала не совпадает');
   if(sha===oldHash)return m;
-  if(currentLines(c).some(l=>l.p.offer_id===m.article&&l.done>0))throw Error('Есть активный заказ с отметкой печати этого товара. Сначала завершите его.');
+  const checkSplit=()=>{if(originalReplacePendingSplit(m.article,currentLines(c),epsonJournal(c),states(c)))throw Error('У этого артикула есть незавершённый разделённый тираж Epson. Завершите только его оставшиеся листы или проверьте историю. Уже напечатанные заказы замену не блокируют.')};
+  checkSplit();
   const previousHashes=[...new Set([...(Array.isArray(m.previousHashes)?m.previousHashes.filter(h=>/^[a-f0-9]{64}$/.test(h)):[]),oldHash])].filter(h=>h!==sha);
   const archive={sha256:oldHash,filename:m.filename||m.article,mime:old.type,size:old.size,at:Date.now()};
   const history=[archive,...(Array.isArray(m.previousOriginals)?m.previousOriginals:m.previousOriginal?[m.previousOriginal]:[])].filter((v,j,arr)=>v&&/^[a-f0-9]{64}$/.test(v.sha256)&&v.sha256!==sha&&arr.findIndex(x=>x?.sha256===v.sha256)===j);
@@ -2572,7 +2580,7 @@ async function libraryReplace(c,m,file,old,guard){
     try{guard()}catch(e){abort(e.message);return}
     if(JSON.stringify(req.result)!==JSON.stringify(m)){abort('Запись оригинала изменилась в другой вкладке');return}
     const image=imageGet(bs,k);image.onsuccess=()=>{
-     try{guard();if(currentLines(c).some(l=>l.p.offer_id===m.article&&l.done>0))throw Error('Заказ уже отмечен напечатанным')}catch(e){abort(e.message);return}
+     try{guard();checkSplit()}catch(e){abort(e.message);return}
      if(!image.result||image.result.size!==old.size||image.result.type!==old.type){abort('Старый файл изменился');return}
      imagePut(bs,old,libraryArchiveKey(c,m.article,oldHash),oldHash);imagePut(bs,file,k,sha);ms.put(next);
     }
@@ -2988,7 +2996,7 @@ async function openLibraryOriginal(c,initial,onChange){
   if(!b){const folder=backupFolder;if(!folder)throw Error('Версия отсутствует в браузере');if(await folder.requestPermission({mode:'read'})!=='granted')throw Error('Нет доступа к папке');const dir=await folder.getDirectoryHandle(backupImageDir);const entry={...p,file:packedBackupName(p)};let saved=await backupFile(dir,entry.file);if(!saved){entry.file=legacyBackupName(p);saved=await backupFile(dir,entry.file)}b=await unpackBackup(saved,entry)}
   if(!live())return;if(!b||await originalHash(b)!==p.sha256)throw Error('Предыдущая версия отсутствует или повреждена');libraryDownload(b,p.filename)
  }catch(e){if(live())status.textContent=e.message}});
- const replaceBox=E('details','',dlg);replaceBox.className='fbsLibraryReplace';E('summary','Заменить оригинал (осторожно)',replaceBox);E('p','Только для исправления эскиза. Старый файл останется в локальном архиве. Готовые листы с прежним хешем не будут использованы. Карточка Ozon не изменится.',replaceBox);
+ const replaceBox=E('details','',dlg);replaceBox.className='fbsLibraryReplace';E('summary','Заменить оригинал (осторожно)',replaceBox);E('p','Новый файл будет использован при следующей подготовке листов. Старый оригинал останется в архиве; история Epson, отметки печати и карточка Ozon не изменятся. Если сохранённая партия содержит старый эскиз, подготовьте её изменённые позиции заново.',replaceBox);
  const picker=E('input','',replaceBox);picker.type='file';picker.accept='image/*';picker.setAttribute('aria-label','Новый оригинал');picker.disabled=true;const newPreview=E('img','',replaceBox);newPreview.hidden=true;newPreview.alt='Новый оригинал';
  const replace=B(replaceBox,'Заменить после проверки',replaceNow);replace.disabled=true;
  let m=initial,blob=null,url='',newUrl='',selected=null,working=false,closed=false;
@@ -3024,10 +3032,10 @@ async function openLibraryOriginal(c,initial,onChange){
   if(working||!selected||!blob||!live())return;
   const cfile=selected;
   if(smallRun||smallTestDialog){status.textContent='Дождитесь окончания подготовки листов';return}
-  if(prompt('Внимание: замена оригинала изменит будущую печать. Старый файл будет сохранён в браузере. Введите точный артикул '+m.article+' для подтверждения.','')!==m.article)return;
+  if(!confirm('Заменить оригинал артикула '+m.article+'?\n\nНовый файл: '+cfile.name+'\nСтарый оригинал сохранится в архиве. Новые листы будут формироваться из нового файла. История Epson и отметки уже выполненных заказов не изменятся.'))return;
   lock(true);try{
    guard();const next=await libraryReplace(c,m,cfile,blob,guard);guard();
-   const changed=next.sha256!==m.sha256;m=next;selected=null;picker.value='';if(newUrl)URL.revokeObjectURL(newUrl);newUrl='';newPreview.hidden=true;backupStatus.textContent='После замены проверьте резервное копирование.';
+   const changed=next.sha256!==m.sha256;m=next;selected=null;picker.value='';if(newUrl)URL.revokeObjectURL(newUrl);newUrl='';newPreview.hidden=true;backupStatus.textContent=changed?(originalBackupNotices.get(c)||'Проверьте резервное копирование нового оригинала.'):'Изменений нет.';
    await refreshRegistry(c);show();onChange();await load();if(blob&&live())status.textContent=changed?'✓ Новый оригинал сохранён. Предыдущий доступен для скачивания.':'Выбранный файл совпадает с текущим оригиналом. Изменений нет.';
   }catch(e){if(live())status.textContent='Замена: '+e.message}finally{lock(false);smallAutoSchedule()}
  }
