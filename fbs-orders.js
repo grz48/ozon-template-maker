@@ -45,7 +45,7 @@ function normalizePrintCrop(raw){
  return left||top||right||bottom?{w,h,left,top,right,bottom}:null;
 }
 function printCropKey(raw){return JSON.stringify(normalizePrintCrop(raw))}
-function printSettingsKey(meta){return JSON.stringify([normalizePrintColor(meta?.printColor),normalizePrintCrop(meta?.printCrop)])}
+function printSettingsKey(meta){return JSON.stringify([normalizePrintColor(meta?.printColor),normalizePrintCrop(meta?.printCrop),meta?.category||'',Number(meta?.categoryChangedAt)||0])}
 function printTransformSignature(meta){
  const color=printColorSignature(meta?.printColor),crop=normalizePrintCrop(meta?.printCrop);
  // Preserve existing cache and party signatures for all articles without a crop.
@@ -297,7 +297,7 @@ async function saveSources(client,rows,progress=()=>{}){
   const previous=await dbRead('meta',meta.key),oldBlob=await dbRead('images',meta.key);
   if(oldBlob&&await originalHash(oldBlob)!==hash)throw Error('Для артикула '+article+' уже сохранён другой оригинал. Перезапись запрещена.');
   if(previous?.sha256&&previous.sha256!==hash)throw Error('Артикул '+article+' уже связан с другим оригиналом. Перезапись запрещена.');
-  if(previous){meta.created=previous.created??meta.created;if(previous.previousHashes)meta.previousHashes=previous.previousHashes;if(previous.previousOriginal)meta.previousOriginal=previous.previousOriginal;if(previous.previousOriginals)meta.previousOriginals=previous.previousOriginals;if(previous.updated)meta.updated=previous.updated;if(previous.printColor)meta.printColor=normalizePrintColor(previous.printColor);if(previous.printCrop)meta.printCrop=normalizePrintCrop(previous.printCrop)}
+  if(previous){meta.created=previous.created??meta.created;if(previous.previousHashes)meta.previousHashes=previous.previousHashes;if(previous.previousOriginal)meta.previousOriginal=previous.previousOriginal;if(previous.previousOriginals)meta.previousOriginals=previous.previousOriginals;if(previous.updated)meta.updated=previous.updated;if(previous.printColor)meta.printColor=normalizePrintColor(previous.printColor);if(previous.printCrop)meta.printCrop=normalizePrintCrop(previous.printCrop);if(previous.categoryChangedAt)meta.categoryChangedAt=previous.categoryChangedAt}
   prepared.push({row,source,meta,blob,prior:JSON.stringify(previous??null),hadBlob:!!oldBlob});
   progress(prepared.length,rows.length,'Проверено исходников: '+prepared.length+' / '+rows.length);
  }
@@ -611,7 +611,7 @@ function layoutError(r){
  return '';
 }
 function planLine(q,r){if(!validRule(r)||!Number.isSafeInteger(q)||q<0)return null;const pieces=q*r.pack,sheets=Math.ceil(pieces/r.perSheet);return Number.isSafeInteger(pieces)&&Number.isSafeInteger(sheets)?{pieces,sheets}:null}
-function enrich(l,rules,st){const snap=st[l.key]?.rule,r=validRule(snap)?snap:rules[categoryKey(l.m?.category||'')],plan=planLine(l.left,r);return {...l,r,plan,ready:!!(l.m&&plan),problem:!l.m?'Нет оригинала':!l.m.category&&!validRule(snap)?'Не назначена категория':!plan?'Не заданы правила печати':''}}
+function enrich(l,rules,st){const saved=st[l.key],snap=saved?.rule,categoryChanged=!!l.left&&(Number(l.m?.categoryChangedAt)||0)>(Number(saved?.at)||0),r=validRule(snap)&&!categoryChanged?snap:rules[categoryKey(l.m?.category||'')],plan=planLine(l.left,r);return {...l,r,plan,ready:!!(l.m&&plan),problem:!l.m?'Нет оригинала':!l.m.category&&!validRule(snap)?'Не назначена категория':!plan?'Не заданы правила печати':''}}
 // Group only identical articles/SKUs with identical print profiles. Preserve allocations.
 function deadlineValue(v){const t=Date.parse(v);return Number.isFinite(t)?t:Infinity}
 function productionGroups(lines){
@@ -706,30 +706,37 @@ function modelCategory(c,model,cats){
  }
  return matches.size===1?[...matches][0]:'';
 }
+function categoryPrintDescription(r){
+ return validRule(r)?r.width+' × '+r.height+' см · '+r.sheet+' · '+r.pack+' шт. в комплекте · '+r.perSheet+' на листе':'Нет настроенного правила печати';
+}
 function choosePrintCategory(c,l,initial='',hint=''){
  return new Promise(resolve=>{
   const dlg=E('dialog','',document.body);dlg.className='fbsCategoryDialog';dlg.setAttribute('aria-label','Категория печати');
   E('h3','Категория для печати',dlg);E('p',l.p.name+' · '+l.p.offer_id,dlg);
   const cats=printCategories(c),sel=E('select','',dlg);sel.setAttribute('aria-label','Категория печати');E('option','Выберите категорию',sel).value='';
   const rules=readRules(c);
-  for(const cat of cats)E('option',cat+(validRule(rules[categoryKey(cat)])?' · правило настроено':' · нет правила печати'),sel).value=cat;
+  for(const cat of cats)E('option',cat+' · '+categoryPrintDescription(rules[categoryKey(cat)]),sel).value=cat;
   if(cats.includes(initial))sel.value=initial;
   const msg=E('p',hint||'Выберите категорию из сохранённых шаблонов. Печатные параметры берутся из её правила.',dlg);msg.className='fbsCategoryHint';
+  const details=E('p','',dlg);details.style='overflow-wrap:anywhere;font-weight:600';
   const actions=E('div','',dlg);actions.className='fbsCategoryButtons';
-  let answer=null;B(actions,'Отмена',()=>dlg.close());const ok=B(actions,'Сохранить',()=>{if(c!==ptClient()||window.backupRestoring||!printCategories(c).includes(sel.value))return;answer=sel.value;dlg.close()});ok.className='primary';ok.disabled=!sel.value;sel.onchange=()=>{ok.disabled=!sel.value};
+  let answer=null;B(actions,'Отмена',()=>dlg.close());const ok=B(actions,'Сохранить',()=>{if(c!==ptClient()||window.backupRestoring||!printCategories(c).includes(sel.value))return;answer=sel.value;dlg.close()});ok.className='primary';const update=()=>{ok.disabled=!sel.value;details.textContent=sel.value?'Размер и раскладка: '+categoryPrintDescription(rules[categoryKey(sel.value)]):''};sel.onchange=update;update();
   if(!cats.length)msg.textContent='Сначала создайте категорию в разделе «Категории».';
   dlg.addEventListener('close',()=>{dlg.remove();resolve(answer)},{once:true});dlg.showModal();
  });
 }
 const bindingOriginals=new Set();
 async function assignCategory(c,l){
- const k=key(c,l.p.offer_id);if(bindingOriginals.has(k)||c!==ptClient()||window.backupRestoring)return;bindingOriginals.add(k);
+ const k=key(c,l.p.offer_id);
+ if(c!==ptClient()||c!==viewClient||window.backupRestoring)return;
+ const guard=()=>{if(c!==ptClient()||c!==viewClient||window.backupRestoring)throw Error('Магазин изменился или идёт восстановление')};
  try{
-  const prior=await dbRead('meta',k);if(!prior)throw Error('Нет сохранённого оригинала');
-  const cat=await choosePrintCategory(c,l,prior.category||'');if(!cat||c!==ptClient()||window.backupRestoring)return;
-  const db=await openDb();await new Promise((ok,no)=>{const tx=db.transaction('meta','readwrite'),store=tx.objectStore('meta'),r=store.get(k);r.onsuccess=()=>{if(c!==ptClient()||window.backupRestoring||JSON.stringify(r.result)!==JSON.stringify(prior)){tx.abort();return}store.put({...r.result,category:cat})};tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Данные изменились. Повторите выбор категории.'))});
-  scheduleAutoBackup();await refreshRegistry(c);show();
- }catch(e){setStatus(e.message)}finally{bindingOriginals.delete(k)}
+  const prior=await dbRead('meta',k);guard();if(!prior)throw Error('Нет сохранённого оригинала');
+  const cat=await choosePrintCategory(c,l,prior.category||'','Изменится категория только этого артикула. Отправленные задания останутся в истории.');guard();
+  if(!cat||cat===prior.category)return;
+  const result=await saveArticlePrintSettings(c,prior,{category:cat},guard);guard();
+  show();setStatus('Категория изменена: '+cat+' · '+(result.backed?'резервная копия подтверждена':'копия не подтверждена'));
+ }catch(e){setStatus(e.message)}finally{smallAutoSchedule()}
 }
 const originalBackupNotices=new Map();
 async function verifyLocalOriginal(meta){
@@ -2811,12 +2818,14 @@ async function saveArticlePrintSettings(c,m,settings,guard){
  const k=key(c,m.article);
  if(libraryWriting||bindingOriginals.has(k)||smallRun||smallTestDialog||libraryPrintDialog)throw Error('Закройте текущую подготовку или отправку листов');
  const next={...m,...settings,printColor:normalizePrintColor(settings.printColor??m.printColor),printCrop:normalizePrintCrop(Object.prototype.hasOwnProperty.call(settings,'printCrop')?settings.printCrop:m.printCrop)};
+ const categoryChanged=next.category!==m.category;
+ if(categoryChanged&&!printCategories(c).includes(next.category))throw Error('Категория больше недоступна');
  if(printSettingsKey(m)===printSettingsKey(next))return {meta:m,changed:false};
  libraryWriting=true;bindingOriginals.add(k);
  try{
   const check=()=>{guard();if(originalReplacePendingSplit(m.article,currentLines(c),epsonJournal(c),states(c)))throw Error('Сначала завершите незавершённый разделённый тираж этого артикула')};
   check();await verifyLocalOriginal(m);check();
-  next.printSettingsUpdated=Date.now();
+  next.printSettingsUpdated=Date.now();if(categoryChanged)next.categoryChangedAt=next.printSettingsUpdated;
   const db=await openDb();check();
   await new Promise((ok,no)=>{
    const tx=db.transaction('meta','readwrite'),ms=tx.objectStore('meta'),req=ms.get(k);let error;
@@ -3333,6 +3342,8 @@ async function openLibraryOriginal(c,initial,onChange){
  const status=E('p','Читаем оригинал…',dlg);status.setAttribute('role','status');
  const download=B(dlg,'Скачать оригинал',()=>{if(blob&&live())libraryDownload(blob,m.filename)});download.disabled=true;
  const printInfo=E('p','',dlg),backupStatus=E('p','',dlg);
+ const categoryInfo=E('small','Категория печати: —',dlg);
+ const categoryButton=B(dlg,'Изменить категорию печати',changeCategory);categoryButton.disabled=true;
  const colorInfo=E('small','Цветокоррекция: выключена',dlg);
  const colorButton=B(dlg,'Настройки цвета для печати',changeColor);colorButton.disabled=true;
  const cropInfo=E('small','Обрезка: не задана',dlg);
@@ -3354,7 +3365,7 @@ async function openLibraryOriginal(c,initial,onChange){
  const guard=()=>{if(!live())throw Error('Магазин изменился или окно закрыто')};
  dlg.addEventListener('cancel',e=>{if(working)e.preventDefault()});
  dlg.addEventListener('close',()=>{closed=true;if(url)URL.revokeObjectURL(url);if(newUrl)URL.revokeObjectURL(newUrl);dlg.remove()},{once:true});
- function lock(on){working=on;close.disabled=on;picker.disabled=on||!blob;download.disabled=on||!blob;verify.disabled=on||!blob;replace.disabled=on||!blob||!selected;oldDownload.disabled=on;colorButton.disabled=on||!blob;cropButton.disabled=on||!blob}
+ function lock(on){working=on;close.disabled=on;picker.disabled=on||!blob;download.disabled=on||!blob;verify.disabled=on||!blob;replace.disabled=on||!blob||!selected;oldDownload.disabled=on;colorButton.disabled=on||!blob;cropButton.disabled=on||!blob;categoryButton.disabled=on||!blob}
  async function load(){
   lock(true);
   try{
@@ -3363,11 +3374,23 @@ async function openLibraryOriginal(c,initial,onChange){
    if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(blob);original.src=url;original.hidden=false;original.onclick=()=>{const p=E('dialog','',document.body);p.className='fbsPhotoDialog';B(p,'Закрыть ×',()=>p.close());const im=E('img','',p);im.src=url;im.alt='Оригинал';p.addEventListener('close',()=>p.remove(),{once:true});p.showModal()};
    const sha=await originalHash(blob);guard();if(m.sha256&&sha!==m.sha256)throw Error('Контрольная сумма не совпадает');
    metaInfo.textContent='Артикул: '+m.article+' · '+(m.category||'Без категории')+' · '+m.filename+' · '+librarySize(blob.size)+' · Добавлен: '+time(m.created)+(m.updated?' · Изменён: '+time(m.updated):'');
+   categoryInfo.textContent='Категория печати: '+(m.category||'Не назначена')+' · '+categoryPrintDescription(readRules(c)[categoryKey(m.category||'')]);
    colorInfo.textContent=printColorSignature(m.printColor)?'Цветокоррекция: применяется при печати':normalizePrintColor(m.printColor).enabled?'Цветокоррекция: включена, значения нейтральные':'Цветокоррекция: выключена';
    const crop=normalizePrintCrop(m.printCrop);cropInfo.textContent=crop?'Обрезка: '+(crop.w-crop.left-crop.right)+' × '+(crop.h-crop.top-crop.bottom)+' px · исходник сохранён':'Обрезка: не задана';
    status.textContent='✓ Оригинал сохранён, контрольная сумма проверена';const versions=(m.previousOriginals||[m.previousOriginal]).filter(Boolean);historyBox.hidden=!versions.length;historyPick.replaceChildren();for(const p of versions)E('option',time(p.at)+' · '+p.filename,historyPick).value=p.sha256;
    try{printInfo.textContent=await libraryReady(m)}catch(e){printInfo.textContent='Проверка PNG: '+e.message}guard();
   }catch(e){if(live()){status.textContent=e.message;blob=null}}finally{lock(false)}
+ }
+ async function changeCategory(){
+  if(working||!blob||!live())return;lock(true);
+  try{
+   const cat=await choosePrintCategory(c,{p:{offer_id:m.article,name:m.name}},m.category||'','Изменится категория только этого артикула. Уже отправленные листы и отметки печати сохранятся.');guard();
+   if(!cat||cat===m.category)return;
+   const result=await saveArticlePrintSettings(c,m,{category:cat},guard);guard();m=result.meta;
+   await refreshRegistry(c);show();onChange();await load();
+   if(live()&&result.changed){status.textContent='✓ Категория изменена. Новые листы будут сформированы по её правилу.';backupStatus.textContent=result.backed?'✓ Категория сохранена в резервной копии':'Категория пока только в браузере. Дополните резервную копию.'}
+  }catch(e){if(live())status.textContent='Категория: '+e.message}
+  finally{lock(false);smallAutoSchedule()}
  }
  async function changeColor(){
   if(working||!blob||!live())return;lock(true);
@@ -3448,7 +3471,7 @@ function show(){
  if(l.done)E('small','Отмечено напечатанным: '+l.done+' из '+product.quantity+(summaryState[l.key]?.rule?'':' · отметка прежней версии'),info);
  if(l.plan&&l.m){E('small',l.m.category+' · '+l.r.pack+' шт. в комплекте · '+l.r.perSheet+' на листе',info);E('strong',({new:'К отправке',accepted:'Передано',uncertain:'Проверить',printed:'Напечатано'})[epsonLineStatus(l,history)]+': '+(l.left?l.plan.pieces:l.done*l.r.pack)+' изделий · '+(l.left?l.plan.sheets:Math.ceil(l.done*l.r.pack/l.r.perSheet))+' листов '+l.r.sheet,info);E('small',l.r.paper+' · '+(l.r.orientation==='portrait'?'вертикально':'горизонтально'),info)}
  else if(l.left){const w=E('small','⚠ '+l.problem,info);w.className='fbsWarn'}
- const actions=E('div','',row);actions.className='fbsActions';if(l.m){B(actions,'Оригинал',()=>downloadOriginal(c,l));if(l.left&&epsonLineStatus(l,history)!=='new'){B(actions,'Сверить в истории Epson',()=>epsonHistoryDialog(c));continue}if(l.ready)layoutButton(actions,c,[l],!l.left);if(l.left&&!l.ready){B(actions,'Правила печати',()=>openRule(l.m.category));B(actions,'Назначить категорию',()=>assignCategory(c,l))}if(l.left&&l.ready)B(actions,'Отметить напечатанным',()=>markPrinted(c,l))}else if(l.left)attachOriginal(c,l,actions);
+ const actions=E('div','',row);actions.className='fbsActions';if(l.m){B(actions,'Оригинал',()=>downloadOriginal(c,l));B(actions,'Изменить категорию',()=>assignCategory(c,l));if(l.left&&epsonLineStatus(l,history)!=='new'){B(actions,'Сверить в истории Epson',()=>epsonHistoryDialog(c));continue}if(l.ready)layoutButton(actions,c,[l],!l.left);if(l.left&&!l.ready){B(actions,'Правила печати',()=>openRule(l.m.category))}if(l.left&&l.ready)B(actions,'Отметить напечатанным',()=>markPrinted(c,l))}else if(l.left)attachOriginal(c,l,actions);
  }
  if(list.length){const total=E('div','К отправке: '+planned+(blocked?' · '+blocked+' позиций требуют настройки':''),d);total.className='fbsTotals';if(status==='assembly')B(d,'Отметить собранным',()=>markPacked(c,x));if(status==='packed')E('small','Локальная отметка. Статус Ozon меняется отдельно.',d)}
  }
