@@ -3543,7 +3543,7 @@ function auditProductExport(x){
  const stagingPreview=E('details','',advanced);
  E('summary','Загрузить итоговый JSON · тестовое сравнение',stagingPreview);
  if(window.OzonAuditStagingTest)window.OzonAuditStagingTest.mount(stagingPreview,()=>({
-  ready:!closed&&exportReady&&!controller&&owner===ptClient()&&ownerKey===$('sellerToken').value.trim(),
+  ready:!closed&&exportReady&&!controller&&owner===$('sellerClient').value.trim()&&ownerKey===$('sellerToken').value.trim(),
   client:owner,
   products:all.map(x=>({offer_id:String(x.article),product_id:String(x.id)}))
  }));
