@@ -3539,6 +3539,16 @@ function auditProductExport(x){
  let controller=null,all=[],limit=20,closed=false,owner='',ownerKey='',exportReady=false,exportSummary=null;
  const reviewed=new Map();let draftDialog=null,printOptions=[];
 
+ // FBS 92: safe, read-only comparison of final manual-review JSON with the live catalog snapshot.
+ const stagingPreview=E('details','',advanced);
+ E('summary','Загрузить итоговый JSON · тестовое сравнение',stagingPreview);
+ if(window.OzonAuditStagingTest)window.OzonAuditStagingTest.mount(stagingPreview,()=>({
+  ready:!closed&&exportReady&&!controller&&owner===ptClient()&&ownerKey===$('sellerToken').value.trim(),
+  client:owner,
+  products:all.map(x=>({offer_id:String(x.article),product_id:String(x.id)}))
+ }));
+ else E('small','Модуль сравнения JSON недоступен. Перезагрузите страницу.',stagingPreview);
+
  // FBS 91: sequential local ZIP downloads; original image bytes preserved.
  const photoPanel=E('details');status.after(photoPanel);photoPanel.hidden=true;
  E('summary','Выгрузка фотографий для проверки',photoPanel);
