@@ -1336,7 +1336,7 @@ async function epsonReconcile(c,j,suppliedPassword,deferBackup=false){
  const res=await fetch('https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/status?requestId='+encodeURIComponent(j.id),{headers:{Authorization:'Basic '+btoa('admin:'+password)},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});
  if(!res.ok){const err=Error('Сервер не подтвердил задание (HTTP '+res.status+'). Повтор не разрешён автоматически.');err.httpStatus=res.status;throw err;}
  const data=await res.json(),e=data.entry;
- if(!e||e.requestId!==j.id||String(e.printer)!==String(j.printer))throw Error('Запись сервера не совпадает с заданием');
+ if(!e||e.requestId!==j.id||String(e.printer)!==String(j.printer)||(e.copies!=null&&Number(e.copies)!==j.copies))throw Error('Запись сервера не совпадает с заданием');
  if(c!==ptClient()||window.backupRestoring)throw Error('Магазин изменился или идёт восстановление');
  const latest=epsonJournal(c).find(x=>x.id===j.id);
  if(!latest||latest.status!==j.status)throw Error('Статус изменился');
@@ -1349,7 +1349,7 @@ async function epsonReconcile(c,j,suppliedPassword,deferBackup=false){
   if(typeof remote.updateDate==='string')patch.remotePrint.updateDate=remote.updateDate.slice(0,80);
  }else patch.remoteCheckError='Epson не вернул статус'+(http?' (HTTP '+http+')':'');
  if(patch.remotePrint)patch.remoteCheckError='';
- if(e.status==='submitted'&&e.jobId&&latest.status==='uncertain')Object.assign(patch,{status:'accepted',jobId:e.jobId,acceptedAt:Date.now()});
+ if(e.status==='submitted'&&String(e.jobId||'').trim()&&latest.status==='uncertain')Object.assign(patch,{status:'accepted',jobId:e.jobId,acceptedAt:Date.now()});
  else if(e.jobId)patch.jobId=e.jobId;
  epsonUpdate(c,j.id,patch,!deferBackup);
  return patch.remotePrint?epsonRemoteStatus(code).label:patch.remoteCheckError;
@@ -2371,11 +2371,64 @@ window.fbsStageWork=async (root,work=[],settings={})=>{
  return {commit:()=>write(next),rollback:()=>write(before)};
 };
 
+// Recovery only trusts exact row identity and consistent order allocations.
+function recoveryAllocation(j,lines){
+ if(!Array.isArray(j.lines)||j.lines.length!==lines.length)return false;
+ const byKey=new Map(j.lines.map(a=>[a.key,a]));
+ if(byKey.size!==lines.length)return false;
+ return lines.every(l=>{const a=byKey.get(l.key);return !!a&&a.target===l.done+l.left&&a.quantity===l.left&&!!a.rule&&smallRuleKey(a.rule)===smallRuleKey(l.r)});
+}
+function recoveryRows(rows,orderLines,partyId,journal,st,track){
+ const result=new Map(),parts=epsonPartGroups(journal);
+ const byArticle=new Map();for(const l of orderLines){const a=l.m.article;if(!byArticle.has(a))byArticle.set(a,[]);byArticle.get(a).push(l)}
+ const rowIds=new Map();for(const r of rows){if(!rowIds.has(r.article))rowIds.set(r.article,new Set());rowIds.get(r.article).add(r.id)}
+ for(const row of rows){
+  const lines=byArticle.get(row.article)||[];let state='new';
+  if(track&&lines.length&&lines.every(l=>(Number(st[l.key]?.printed)||0)>=l.done+l.left)){result.set(row.id,'accepted');continue}
+  const jobs=journal.filter(j=>['accepted','uncertain','printed'].includes(j.status)&&j.article===row.article);
+  if(!track){
+   const own=jobs.filter(j=>j.manual&&j.partyId===partyId&&j.rowIds?.includes(row.id));
+   state=own.length===1&&own[0].status!=='uncertain'?'accepted':own.length?'uncertain':'new';
+  }else if(!lines.length)state='uncertain';
+  else{
+   const related=jobs.filter(j=>!j.manual&&j.lines.some(a=>lines.some(l=>l.key===a.key&&a.target>l.done)));
+   const own=related.filter(j=>j.partyId===partyId&&(j.rowIds||j.totalRows));
+   const other=related.filter(j=>!own.includes(j));
+   const group=parts.get(JSON.stringify([partyId,row.article]));
+   const valid=own.every(j=>recoveryAllocation(j,lines)&&j.totalRows===rowIds.get(row.article).size&&Array.isArray(j.rowIds)&&j.rowIds.every(id=>rowIds.get(row.article).has(id)))&&(!group||!group.invalid);
+   if(other.length||!valid)state='uncertain';
+   else if(group?.rows.has(row.id))state=group.rows.get(row.id)==='uncertain'?'uncertain':'accepted';
+  }
+  result.set(row.id,state);
+ }
+ return result;
+}
+function validatePartyRows(v,rows){
+ if(!v||typeof v.id!=='string'||!v.id||!Array.isArray(v.items)||!v.items.length||!Array.isArray(v.orderLines)||!Array.isArray(rows)||!rows.length||rows.length>200||![300,360,400,600].includes(v.dpi))throw Error('Повреждена сохранённая партия Epson');
+ const seen=new Set(),counts=new Map(),expected=new Map(),lineKeys=new Set(),orders=new Map();
+ for(const r of rows){
+  if(!Number.isSafeInteger(r.id)||r.id<1||r.id>200||seen.has(r.id)||typeof r.article!=='string'||!r.article||!(r.blob instanceof Blob)||r.blob.type!=='image/png'||!r.blob.size)throw Error('Некорректный лист сохранённой партии');
+  seen.add(r.id);const k=JSON.stringify([r.article,r.sheet]);counts.set(k,(counts.get(k)||0)+1);
+ }
+ for(const x of v.items){const p=planLine(x.q,x.r);if(!p||!p.sheets||!x.m?.article)throw Error('Некорректные параметры партии');
+  const k=JSON.stringify([x.m.article,x.r.sheet]);expected.set(k,(expected.get(k)||0)+p.sheets);
+ }
+ for(const l of v.orderLines){
+  if(!l.m?.article||lineKeys.has(l.key)||!Number.isSafeInteger(l.done)||l.done<0||!Number.isSafeInteger(l.left)||l.left<1||l.done+l.left!==l.p?.quantity||l.key!==lineKey(l.post,l.p))throw Error('Некорректное распределение заказа');
+  const p=planLine(l.left,l.r);if(!p||p.sheets!==l.plan?.sheets)throw Error('Расчёт заказа не совпадает');
+  lineKeys.add(l.key);const k=JSON.stringify([l.m.article,l.r.sheet]);orders.set(k,(orders.get(k)||0)+p.sheets);
+ }
+ const same=(a,b)=>a.size===b.size&&[...a].every(([k,n])=>b.get(k)===n);
+ if(!same(counts,expected)||v.orderLines.length&&!same(counts,orders))throw Error('Количество листов сохранённой партии не совпадает с заказами');
+ return true;
+}
+
 async function epsonPartyRead(c){
  const v=await smallCacheRead(epsonPartyKey(c));if(!v?.active)return null;
- if(v.layoutVersion!==1)return v;
+ if(v.layoutVersion!==1){validatePartyRows(v,v.rows);return v}
  if(!Array.isArray(v.layouts)||!Array.isArray(v.rows))throw Error('Повреждена сохранённая партия Epson');
  const rows=v.rows.map(r=>{const blob=v.layouts[r.layoutId];if(!Number.isSafeInteger(r.layoutId)||!(blob instanceof Blob)||blob.type!=='image/png'||!blob.size)throw Error('Отсутствует лист сохранённой партии');return {...r,blob}});
+ validatePartyRows(v,rows);
  const state=states(c);if(v.orderLines?.length&&v.orderLines.every(l=>Number(state[l.key]?.printed||0)>=l.done+l.left))return null;
  return {...v,rows};
 }
@@ -2399,7 +2452,8 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
   const plan=E('p','',d),status=E('p','',d);status.setAttribute('role','status');
   const controls=E('div','',d);controls.className='fbsActions';
   let working=false,closed=false,complete=false,job=null,rows=[],bytes=0,shared=new Set(),downloaded=new Set();
-  const live=()=>!closed&&d.open&&c===ptClient()&&c===viewClient&&!window.backupRestoring;
+  const openedToken=$('sellerToken').value.trim();
+   const live=()=>!closed&&d.open&&c===ptClient()&&c===viewClient&&openedToken===$('sellerToken').value.trim()&&!window.backupRestoring;
   const guard=()=>{if(!live())throw Error('Задание остановлено или магазин изменился')};
   function requested(){return items.map(x=>({...x,q:qty.hidden?x.q:Number(qty.value)}))}
   function getPlan(){const a=requested(),p=a.map(x=>planLine(x.q,x.r));if(a.some(x=>!Number.isSafeInteger(x.q)||x.q<1||x.q>10000)||p.some(x=>!x))return null;return {a,p,total:sum(p,x=>x.sheets)}}
@@ -2426,23 +2480,9 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
   }
   const cloudAccepted=new Set(),cloudUncertain=new Set();let cloudAttempted=!!restored,partyId=restored?.id||crypto.randomUUID();
   function reconcileParty(){
-   if(!trackEpson){
-    for(const j of epsonJournal(c).filter(j=>j.manual&&j.partyId===partyId).reverse())for(const id of j.rowIds||[]){
-     cloudUncertain.delete(id);cloudAccepted.delete(id);
-     if(j.status==='uncertain')cloudUncertain.add(id);else if(j.status!=='released')cloudAccepted.add(id);
-    }
-    return;
-   }
    cloudAccepted.clear();cloudUncertain.clear();
-   const journal=epsonJournal(c),st=states(c);
-   for(const row of rows){
-    const lines=orderLines.filter(l=>l.m.article===row.article);
-    if(lines.length&&lines.every(l=>(Number(st[l.key]?.printed)||0)>=l.done+l.left)){cloudAccepted.add(row.id);continue}
-    const matches=journal.filter(j=>j.article===row.article&&(!j.rowIds||j.partyId===partyId&&j.rowIds.includes(row.id))&&j.status!=='released'&&j.lines.some(a=>lines.some(l=>l.key===a.key&&a.target>=l.done+l.left)));
-    if(matches.some(j=>j.status==='uncertain'))cloudUncertain.add(row.id);
-    else if(matches.length&&lines.every(l=>matches.some(j=>j.lines.some(a=>a.key===l.key&&a.target>=l.done+l.left))))cloudAccepted.add(row.id);
-    else if(matches.length)cloudUncertain.add(row.id);
-   }
+   const statesByRow=recoveryRows(rows,orderLines,partyId,epsonJournal(c),states(c),trackEpson);
+   for(const [id,state] of statesByRow){if(state==='accepted')cloudAccepted.add(id);else if(state==='uncertain')cloudUncertain.add(id)}
   }
   async function saveParty(){
    if(!trackEpson)return;
@@ -2450,7 +2490,12 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
    if(prior&&prior.id!==partyId)throw Error('Сначала завершите сохранённую партию Epson.');
    const layouts=[],ids=new Map();
    const refs=rows.map(({id,name,blob,sheet,article})=>{if(!ids.has(blob)){ids.set(blob,layouts.length);layouts.push(blob)}return {id,name,sheet,article,layoutId:ids.get(blob)}});
-   await smallCacheWrite(epsonPartyKey(c),{active:true,id:partyId,items,orderLines,dpi,cut:cut.value,job,layoutVersion:1,layouts,rows:refs,at:Date.now()});scheduleAutoBackup();
+   validatePartyRows({id:partyId,items,orderLines,dpi},rows);guard();
+    const value={active:true,id:partyId,items,orderLines,dpi,cut:cut.value,job,layoutVersion:1,layouts,rows:refs,at:Date.now()};
+    const db=await smallCacheDb();guard();
+    await new Promise((ok,no)=>{const tx=db.transaction('sheets','readwrite'),s=tx.objectStore('sheets'),q=s.get(epsonPartyKey(c));let reason;
+     q.onsuccess=()=>{try{guard();if(q.result?.active&&q.result.id!==partyId){const old=q.result,st=states(c);if(!old.orderLines?.length||!old.orderLines.every(l=>Number(st[l.key]?.printed||0)>=l.done+l.left))throw Error('Другая партия уже сохранена в браузере')}s.put(value,epsonPartyKey(c))}catch(e){reason=e;tx.abort()}};
+     tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(reason||tx.error||Error('Не удалось сохранить партию'))});scheduleAutoBackup();
   }
   async function finishParty(){
    if(!trackEpson)return;
@@ -2484,8 +2529,8 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
    working=true;refreshButtons();let current=null,real=false;
    try{
    reconcileParty();
-   if(trackEpson&&cloudUncertain.size){
-    const uncertain=epsonJournal(c).filter(j=>j.status==='uncertain'&&rows.some(r=>cloudUncertain.has(r.id)&&r.article===j.article)&&j.lines.some(a=>orderLines.some(l=>l.key===a.key&&a.target>=l.done+l.left)));
+   if(cloudUncertain.size){
+    const uncertain=epsonJournal(c).filter(j=>j.status==='uncertain'&&j.partyId===partyId&&rows.some(r=>cloudUncertain.has(r.id)&&r.article===j.article&&j.rowIds?.includes(r.id)));
     const checkPassword=uncertain.length?(epsonSavedPassword()||prompt('Пароль Worker для проверки предыдущих заданий')):'';
     if(checkPassword){
      status.textContent='Проверяем ранее отправленные задания на сервере…';
@@ -2495,7 +2540,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
    }
    if(cloudUncertain.size){
     const affected=rows.filter(r=>cloudUncertain.has(r.id));
-    const links=epsonJournal(c).filter(j=>j.status==='uncertain'&&affected.some(r=>r.article===j.article)&&(j.manual?j.partyId===partyId:j.lines.some(a=>orderLines.some(l=>l.key===a.key&&a.target>=l.done+l.left))));
+    const links=epsonJournal(c).filter(j=>j.status==='uncertain'&&j.partyId===partyId&&affected.some(r=>r.article===j.article&&j.rowIds?.includes(r.id)));
     const decision=await new Promise(resolve=>{
      const dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog';
      E('h3','Не подтверждена отправка Epson',dlg);
@@ -2511,7 +2556,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
      if((!links.length||affected.some(r=>!links.some(j=>j.article===r.article&&(!j.rowIds||j.rowIds.includes(r.id)))))){status.textContent='Не удалось однозначно связать неопределённые листы с журналом. Проверьте историю Epson.';return}
      try{for(const j of links){
        const current=epsonJournal(c).find(x=>x.id===j.id);
-       if(current?.status!=='uncertain')throw Error('Статус изменился. Повторите проверку.');
+       if(current?.status!=='uncertain'||current.partyId!==partyId||Date.now()-current.at<150000)throw Error('Статус изменился или задание ещё может отправляться. Повторите проверку позднее.');
        epsonUpdate(c,j.id,{status:'released'});
       }cloudUncertain.clear();reconcileParty()}catch(e){status.textContent=e.message;return}
     }
