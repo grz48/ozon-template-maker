@@ -1286,9 +1286,10 @@ function confirmEpsonSheets(c,j){
  localStorage.setItem(stateKey(c),JSON.stringify(st));scheduleAutoBackup();
  return 'Отмечено напечатанным.';
 }
-function validateEpsonReply(response,data,printer,real=true,requestId){
+function validateEpsonReply(response,data,printer,real=true,requestId,copies){
  if(!response.ok||data?.status!==(real?'submitted':'preview')||String(data?.printer)!==String(printer)||
-    (real&&(!String(data?.jobId||'').trim()||(data.requestId&&requestId&&data.requestId!==requestId))))
+    (copies!=null&&data?.copies!=null&&Number(data.copies)!==copies)||
+     (real&&(!String(data?.jobId||'').trim()||(data.requestId&&requestId&&data.requestId!==requestId))))
   throw Error([data?.stage,data?.error,data?.message,data?.code,data?.status,'HTTP Worker '+response.status,'Принтер или приём не подтверждены. Проверьте Epson.'].filter(Boolean).join(' · '));
 }
 window.validateEpsonReply=validateEpsonReply;
@@ -1332,12 +1333,13 @@ function epsonHistoryMatches(j,query){
 }
 function epsonCanCheck(j){return ['accepted','uncertain'].includes(j.status)||j.status==='printed'&&!!j.jobId}
 async function epsonReconcile(c,j,suppliedPassword,deferBackup=false){
+ const sellerToken=$('sellerToken').value.trim();
  const password=suppliedPassword||epsonSavedPassword()||prompt('Пароль администратора Worker');if(!password)throw Error('Проверка отменена');
  const res=await fetch('https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/status?requestId='+encodeURIComponent(j.id),{headers:{Authorization:'Basic '+btoa('admin:'+password)},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});
  if(!res.ok){const err=Error('Сервер не подтвердил задание (HTTP '+res.status+'). Повтор не разрешён автоматически.');err.httpStatus=res.status;throw err;}
  const data=await res.json(),e=data.entry;
  if(!e||e.requestId!==j.id||String(e.printer)!==String(j.printer)||(e.copies!=null&&Number(e.copies)!==j.copies))throw Error('Запись сервера не совпадает с заданием');
- if(c!==ptClient()||window.backupRestoring)throw Error('Магазин изменился или идёт восстановление');
+ if(c!==ptClient()||sellerToken!==$('sellerToken').value.trim()||window.backupRestoring)throw Error('Магазин изменился или идёт восстановление');
  const latest=epsonJournal(c).find(x=>x.id===j.id);
  if(!latest||latest.status!==j.status)throw Error('Статус изменился');
  if(latest.jobId&&e.jobId&&String(latest.jobId)!==String(e.jobId))throw Error('ID задания Epson не совпадает');
@@ -1435,7 +1437,7 @@ function epsonHistoryDialog(c,onlyId=null){
     form.set('requestId',crypto.randomUUID());epsonUpdate(c,j.id,{lastRepeatRequest:form.get('requestId'),lastRepeatAt:Date.now(),lastRepeatStatus:'uncertain',lastRepeatCopies:copies});
     sent=true;status.textContent='Отправка повторного задания…';const response=await epsonUpload(form,password,meter,detail,()=>{status.textContent='Ожидаем подтверждение Epson'});detail.textContent='Получен ответ сервера · проверяем результат…';const raw=await response.text();
     if(response.status===401&&raw.trim()==='Login required'){epsonUpdate(c,j.id,{lastRepeatStatus:'rejected'});try{if(epsonSavedPassword()===password)window.appSecrets.removeItem(epsonPasswordKey)}catch{}sent=false;throw Error('Пароль отклонён. Введите новый при следующем повторе.')}
-    const data=JSON.parse(raw);validateEpsonReply(response,data,j.printer||epsonDefaults[j.route],true,form.get('requestId'));epsonUpdate(c,j.id,{lastRepeatJobId:data.jobId});
+    const data=JSON.parse(raw);validateEpsonReply(response,data,j.printer||epsonDefaults[j.route],true,form.get('requestId'),Number(form.get('copies')));epsonUpdate(c,j.id,{lastRepeatJobId:data.jobId});
     epsonUpdate(c,j.id,{lastRepeatStatus:'accepted'});step(100,'Epson принял повторное задание: '+copies+' листов · ID '+data.jobId+'. Физическая печать не подтверждена.');
    }catch(e){meter.hidden=true;detail.textContent=status.textContent='Повтор: '+e.message+(sent?'. Статус неизвестен — проверьте историю Epson перед повтором.':'. Отправка не подтверждена.');}
    finally{running=false;close.disabled=all.disabled=search.disabled=more.disabled=false;buttons.forEach((b,i)=>b.disabled=disabled[i]);if(valid()){const latest=epsonJournal(c).find(x=>x.id===j.id);if(latest?.lastRepeatAt){const note=E('small','Последний повтор: '+time(latest.lastRepeatAt)+' · '+({accepted:'принят',rejected:'отклонён',uncertain:'не подтверждён'}[latest.lastRepeatStatus]||''),repeatStatus);note.style.display='block'}}}
@@ -1677,14 +1679,14 @@ async function smallOpen(c,g,cut){
     for(;;){
      guard();await epsonVerifyRoute(form,'labels_a4',printer,password);guard();saved=await epsonRemember(c,g.items,{article,sheet:'A4'},'labels_a4',jpeg,g.sheets,dpi,guard,printer);
      form.set('requestId',saved.id);serverLocked=true;msg.textContent='Отправляем '+g.sheets+' копий через сервер Epson…';
-     const response=await fetch('https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/print',{method:'POST',headers:{Authorization:'Basic '+btoa('admin:'+password)},body:form,redirect:'error'});const raw=await response.text();
+     const response=await fetch('https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/print',{method:'POST',headers:{Authorization:'Basic '+btoa('admin:'+password)},body:form,redirect:'error',signal:AbortSignal.timeout(120000)});const raw=await response.text();
      if(response.status===401&&raw.trim()==='Login required'){
       epsonUpdate(c,saved.id,{status:'released'});saved=null;serverLocked=false;
       try{if(epsonSavedPassword()===password)window.appSecrets.removeItem(epsonPasswordKey)}catch{}
       password=prompt('Пароль отклонён. Введите новый пароль Worker');if(!password)throw Error('Авторизация отменена');continue;
      }
      let data;try{data=JSON.parse(raw)}catch{throw Error('Worker HTTP '+response.status+' · '+raw.slice(0,160))}
-     validateEpsonReply(response,data,printer,true,saved.id);
+     validateEpsonReply(response,data,printer,true,saved.id,g.sheets);
 
      epsonUpdate(c,saved.id,{status:'accepted',acceptedAt:Date.now(),jobId:data.jobId||null});
      if(!epsonSavedPassword()&&confirm('Запомнить пароль Epson в этой вкладке?'))try{window.appSecrets.setItem(epsonPasswordKey,password)}catch{}
@@ -2352,6 +2354,7 @@ window.fbsStageWork=async (root,work=[],settings={})=>{
    if(old&&old.id!==party.id)throw Error('Сначала завершите другую локальную партию Epson');
    const layouts=[];for(const ref of party.layouts)layouts.push(await load(ref,'image/png'));
    if(party.rows.some(x=>!Number.isSafeInteger(x.layoutId)||!layouts[x.layoutId]))throw Error('Нет эскиза партии');
+   validatePartyRows(party,party.rows.map(r=>({...r,blob:layouts[r.layoutId]})));
    next.set(epsonPartyKey(c),{...party,layouts});
   }else{
    if(!id||!JSON.parse(settings[epsonJournalKey(c)]||'[]').some(j=>j.id===id))throw Error('Нет записи в журнале Epson');
@@ -2392,7 +2395,7 @@ function recoveryRows(rows,orderLines,partyId,journal,st,track){
   }else if(!lines.length)state='uncertain';
   else{
    const related=jobs.filter(j=>!j.manual&&j.lines.some(a=>lines.some(l=>l.key===a.key&&a.target>l.done)));
-   const own=related.filter(j=>j.partyId===partyId&&(j.rowIds||j.totalRows));
+   const own=jobs.filter(j=>!j.manual&&j.partyId===partyId&&(j.rowIds||j.totalRows));
    const other=related.filter(j=>!own.includes(j));
    const group=parts.get(JSON.stringify([partyId,row.article]));
    const valid=own.every(j=>recoveryAllocation(j,lines)&&j.totalRows===rowIds.get(row.article).size&&Array.isArray(j.rowIds)&&j.rowIds.every(id=>rowIds.get(row.article).has(id)))&&(!group||!group.invalid);
@@ -2704,7 +2707,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
         throw Error('Пароль Worker отклонён. Продолжите с новым паролем.');
        }
        let data;try{data=JSON.parse(raw)}catch{throw Error('Worker HTTP '+response.status+' · '+raw.slice(0,160))}
-       validateEpsonReply(response,data,kind,real,form.get('requestId'));
+       validateEpsonReply(response,data,kind,real,form.get('requestId'),batch.length);
 
        if(saved)epsonUpdate(c,saved.id,{status:'accepted',acceptedAt:Date.now(),jobId:data.jobId});
        if(real)for(const row of batch){cloudUncertain.delete(row.id);cloudAccepted.add(row.id)}
