@@ -1,0 +1,59 @@
+/* Offline regression checks: node tests/fbs-queue-recovery.cjs
+   Executes extracted production helpers. No network, Ozon, Epson or real IndexedDB. */
+const fs=require('node:fs'),path=require('node:path');
+const src=fs.readFileSync(path.join(__dirname,'..','fbs-orders.js'),'utf8');
+new Function(src);
+function extract(name){
+ const start=src.indexOf('function '+name+'(');if(start<0)throw Error('Missing '+name);
+ const lines=src.slice(start).split('\n');if(lines[0].endsWith('}'))return lines[0];
+ const end=lines.findIndex((s,i)=>i>0&&s==='}');if(end<0)throw Error('End '+name);
+ return lines.slice(0,end+1).join('\n');
+}
+function runTests(src){
+ const names=['epsonPartInfo','epsonPartGroups','epsonPartComplete','epsonAcceptedTargets','recoveryAllocation','recoveryRows','validatePartyRows','lineKey','validateEpsonReply','buildSmallBatch','pendingLines'];
+ class MockBlob{constructor(){this.type='image/png';this.size=10}}
+ const plan=(q,r)=>Number.isSafeInteger(q)&&q>=0&&r?.pack&&r.perSheet?{pieces:q*r.pack,sheets:Math.ceil(q*r.pack/r.perSheet)}:null;
+ const api=new Function('planLine','smallRuleKey','Blob','smallLayoutRule','smallRule','printTransformSignature',names.map(extract).join('\n')+'\nreturn {'+names.join(',')+'}')(plan,JSON.stringify,MockBlob,r=>r?.sheet==='A4',r=>r.pack%r.perSheet===0,()=> '');
+ const r={sheet:'A4',pack:16,perSheet:8},r18={sheet:'A4',pack:18,perSheet:9};
+ const line=(posting,q,rule=r,article='a',done=0)=>({key:JSON.stringify([posting,article,'sku']),post:{posting_number:posting,status:'awaiting_packaging'},p:{offer_id:article,sku:'sku',quantity:q+done},m:{article,sha256:'hash'},r:rule,done,left:q,ready:true,plan:plan(q,rule)});
+ const old=line('old',30),fresh=line('new',2);
+ const rows=Array.from({length:60},(_,i)=>({id:i+1,article:'a',sheet:'A4',blob:new MockBlob()}));
+ const v={id:'party',items:[{m:old.m,r,q:30}],orderLines:[old],dpi:400};
+ const j={partyId:'party',article:'a',totalRows:60,copies:50,rowIds:rows.slice(0,50).map(r=>r.id),status:'accepted',lines:[{key:old.key,target:30,quantity:30,rule:r}]},j2={...j,copies:10,rowIds:rows.slice(50).map(r=>r.id),status:'uncertain'};
+ const tests=[];function ok(n,b){if(!b)throw Error(n);tests.push(n)}function reject(n,f){let x=false;try{f()}catch{x=true}ok(n,x)}
+ const count=(js,st={})=>{const a=[...api.recoveryRows(rows,[old],'party',js,st,true).values()];return [a.filter(x=>x==='new').length,a.filter(x=>x==='accepted').length,a.filter(x=>x==='uncertain').length].join(',')};
+ ok('valid saved party',api.validatePartyRows(v,rows));
+ reject('duplicate row',()=>api.validatePartyRows(v,[...rows.slice(0,59),rows[0]]));
+ reject('missing row',()=>api.validatePartyRows(v,rows.slice(0,59)));
+ reject('wrong order identity',()=>api.validatePartyRows({...v,orderLines:[{...old,key:'bad'}]},rows));
+ ok('50 accepted 10 pending',count([j])==='10,50,0');
+ ok('timeout 10 uncertain',count([j,j2])==='0,50,10');
+ ok('server reconciled all 60',count([j,{...j2,status:'accepted'}])==='0,60,0');
+ ok('released retry only remaining',count([j,{...j2,status:'released'}])==='10,50,0');
+ ok('different party blocked',count([{...j,partyId:'other'}])==='0,0,60');
+ ok('allocation mismatch blocked',count([{...j,lines:[{...j.lines[0],target:31}]}])==='0,0,60');
+ ok('wrong order in same party blocked',count([{...j,lines:[{...j.lines[0],key:fresh.key}]}])==='0,0,60');
+ ok('duplicate history blocked',count([j,j])==='0,0,60');
+ ok('completed snapshot not resent',count([j],{[old.key]:{printed:30}})==='0,60,0');
+ ok('new posting separate',Array.from(api.recoveryRows(rows,[fresh],'newparty',[j],{},true).values()).every(x=>x==='new'));
+ ok('manual uncertain',api.recoveryRows([rows[0]],[],'manual',[{manual:true,partyId:'manual',article:'a',status:'uncertain',rowIds:[1],lines:[]}],{},false).get(1)==='uncertain');
+ ok('partial acceptance no closure',api.epsonAcceptedTargets([j,j2]).size===0);
+ ok('complete acceptance exact target',api.epsonAcceptedTargets([j,{...j2,status:'accepted'}]).get(old.key).target===30);
+ const orders=[{...old.post,products:[old.p]},{...fresh.post,products:[fresh.p]}];
+ const pending=api.pendingLines(orders,new Map([['a',old.m]]),{[old.key]:{printed:30}});
+ ok('new order remains due after old closure',pending[0].left===0&&pending[1].left===2);
+ let batch=api.buildSmallBatch([line('p1',1),line('p2',2)]);
+ ok('3 packs one layout six copies',batch.items.length===1&&batch.sheets===6);
+ batch=api.buildSmallBatch([line('p3',5,r18)]);
+ ok('5 packs one layout ten copies',batch.items.length===1&&batch.sheets===10);
+ const reply={status:'submitted',printer:'1',jobId:'job',requestId:'id',copies:10};
+ api.validateEpsonReply({ok:true,status:200},reply,'1',true,'id',10);ok('valid response',true);
+ reject('wrong printer',()=>api.validateEpsonReply({ok:true,status:200},{...reply,printer:'2'},'1',true,'id',10));
+ reject('wrong request',()=>api.validateEpsonReply({ok:true,status:200},{...reply,requestId:'other'},'1',true,'id',10));
+ reject('wrong copies',()=>api.validateEpsonReply({ok:true,status:200},{...reply,copies:9},'1',true,'id',10));
+ reject('missing job ID',()=>api.validateEpsonReply({ok:true,status:200},{...reply,jobId:''},'1',true,'id',10));
+ reject('HTTP failure',()=>api.validateEpsonReply({ok:false,status:500},reply,'1',true,'id',10));
+ api.validateEpsonReply({ok:true,status:200},{status:'preview',printer:'1'},'1',false);ok('dry run no acceptance',true);
+ return tests;
+}
+const results=runTests(src);for(const n of results)console.log('PASS '+n);console.log(results.length+' / '+results.length+' checks passed');
