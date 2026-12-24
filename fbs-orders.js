@@ -1153,19 +1153,46 @@ function smallCut(c){const v=localStorage.getItem(smallCutKey(c));return ['white
 
 const epsonJournalKey=c=>'fbsEpsonJournal:v1:'+c;
 function epsonJournal(c){const raw=localStorage.getItem(epsonJournalKey(c));if(raw===null)return [];const v=JSON.parse(raw);if(!Array.isArray(v)||v.some(j=>!j||!Array.isArray(j.lines)||j.lines.some(a=>!a||typeof a.key!=='string'||!Number.isSafeInteger(a.target)||a.target<1)))throw Error('История Epson повреждена. Печать остановлена до проверки данных.');return v}
+// Split jobs must agree on every order allocation and contain distinct physical sheet IDs.
+function epsonPartInfo(j){
+ if(!j||j.manual||typeof j.partyId!=='string'||!j.partyId||typeof j.article!=='string'||!j.article||
+    !Number.isSafeInteger(j.totalRows)||j.totalRows<1||j.totalRows>200||
+    !Number.isSafeInteger(j.copies)||j.copies<1||j.copies>50||j.copies>j.totalRows||
+    !Array.isArray(j.rowIds)||j.rowIds.length!==j.copies||new Set(j.rowIds).size!==j.copies||
+    j.rowIds.some(id=>!Number.isSafeInteger(id)||id<1||id>200)||!Array.isArray(j.lines)||!j.lines.length)return null;
+ const seen=new Set(),alloc=[];let total=0;
+ for(const l of j.lines){
+  if(typeof l.key!=='string'||!l.key||seen.has(l.key)||!Number.isSafeInteger(l.target)||!Number.isSafeInteger(l.quantity)||l.quantity<1||l.target<l.quantity)return null;
+  const p=planLine(l.quantity,l.rule);if(!p)return null;
+  seen.add(l.key);total+=p.sheets;alloc.push([l.key,l.target,l.quantity,smallRuleKey(l.rule)]);
+ }
+ if(total!==j.totalRows)return null;
+ return {group:JSON.stringify([j.partyId,j.article]),signature:JSON.stringify([j.totalRows,alloc.sort((a,b)=>a[0].localeCompare(b[0]))])};
+}
+function epsonPartGroups(journal){
+ const groups=new Map();
+ for(const j of journal){
+  if(j.manual||!['accepted','uncertain','printed'].includes(j.status)||(!j.rowIds&&!j.totalRows))continue;
+  const key=JSON.stringify([j.partyId,j.article]),info=epsonPartInfo(j);
+  let group=groups.get(key);
+  if(!group){group={first:j,signature:info?.signature,rows:new Map(),invalid:false};groups.set(key,group)}
+  if(!info||group.signature!==info.signature){group.invalid=true;continue}
+  for(const id of j.rowIds){if(group.rows.has(id))group.invalid=true;else group.rows.set(id,j.status)}
+  if(group.rows.size>j.totalRows)group.invalid=true;
+ }
+ return groups;
+}
+function epsonPartComplete(group,printedOnly=false){
+ return !!group&&!group.invalid&&group.rows.size===group.first.totalRows&&[...group.rows.values()].every(s=>printedOnly?s==='printed':s==='accepted'||s==='printed');
+}
 function epsonAcceptedTargets(journal){
- const groups=new Map(),targets=new Map();
+ const targets=new Map();
  const add=j=>{for(const l of j.lines){const old=targets.get(l.key);if(!old||old.target<l.target)targets.set(l.key,l)}};
  for(const j of journal){
-  if(j.manual||!['accepted','printed'].includes(j.status))continue;
-  if(j.rowIds||j.partyId&&j.totalRows){
-   if(!j.partyId||!Array.isArray(j.rowIds)||!Number.isSafeInteger(j.totalRows)||j.totalRows<1||!j.rowIds.length||j.rowIds.length!==j.copies)continue;
-   const k=JSON.stringify([j.partyId,j.article,j.totalRows,j.lines.map(l=>[l.key,l.target]).sort((a,b)=>a[0].localeCompare(b[0]))]);
-   if(!groups.has(k))groups.set(k,{j,ids:new Set()});
-   for(const id of j.rowIds)groups.get(k).ids.add(id);
-  }else add(j);
+  if(j.manual||!['accepted','printed'].includes(j.status)||j.rowIds||j.totalRows)continue;
+  add(j);
  }
- for(const {j,ids} of groups.values())if(ids.size===j.totalRows)add(j);
+ for(const group of epsonPartGroups(journal).values())if(epsonPartComplete(group))add(group.first);
  return targets;
 }
 function epsonApplyAccepted(c){
@@ -1184,7 +1211,8 @@ function epsonLineStatus(l,journal){
  const matches=journal.filter(j=>['accepted','uncertain','printed'].includes(j.status)&&j.lines.some(a=>a.key===l.key&&Number(a.target)>l.done));
  if(matches.some(j=>j.status==='uncertain'))return 'uncertain';
  // Не разблокируем заказ, пока приняты не все части его тиража.
- if(matches.some(j=>j.rowIds&&new Set(matches.filter(x=>x.partyId===j.partyId&&x.article===j.article).flatMap(x=>x.rowIds||[])).size<j.totalRows))return 'uncertain';
+ const parts=epsonPartGroups(journal);
+ if(matches.some(j=>(j.rowIds||j.totalRows)&&!epsonPartComplete(parts.get(JSON.stringify([j.partyId,j.article])))))return 'uncertain';
  if(matches.length)return 'accepted';
  return 'new';
 }
@@ -1192,23 +1220,15 @@ function epsonNewLines(c){const journal=epsonJournal(c);return currentLines(c).f
 function epsonSheetCounts(lines,journal){
  const count={new:0,accepted:0,uncertain:0,printed:0};
  const active=new Map(lines.filter(l=>l.left).map(l=>[l.key,l])),handled=new Set();
- const split=new Map();
- for(const j of journal){
-  if(j.manual||!j.partyId||j.status==='released'||!(j.totalRows>j.copies))continue;
-  const id=JSON.stringify([j.partyId,j.article]);
-  if(!split.has(id))split.set(id,[]);
-  split.get(id).push(j);
- }
- for(const jobs of split.values()){
-  const first=jobs[0],parts=first.lines.map(a=>active.get(a.key));
-  if(!parts.length||parts.some((l,i)=>!l||handled.has(l.key)||first.lines[i].target!==l.done+l.left)||
+ for(const group of epsonPartGroups(journal).values()){
+  const first=group.first;
+  if(group.invalid||!first.lines?.length)continue;
+  const parts=first.lines.map(a=>active.get(a.key));
+  if(parts.some((l,i)=>!l||handled.has(l.key)||first.lines[i].target!==l.done+l.left)||
      sum(parts,l=>l.plan?.sheets||0)!==first.totalRows)continue;
-  const sent=new Map();
-  for(const j of jobs)for(const id of j.rowIds||[])sent.set(id,j.status);
-  if(sent.size>first.totalRows)continue;
   for(const l of parts)handled.add(l.key);
-  count.new+=first.totalRows-sent.size;
-  for(const state of sent.values())count[['accepted','printed'].includes(state)?state:'uncertain']++;
+  count.new+=first.totalRows-group.rows.size;
+  for(const state of group.rows.values())count[['accepted','printed'].includes(state)?state:'uncertain']++;
  }
  for(const l of lines){
   count.printed+=l.done?planLine(l.done,l.r)?.sheets||0:0;
@@ -1241,10 +1261,12 @@ async function epsonRemember(c,lines,row,route,jpeg,copies,dpi,guard,printer=eps
  if(!locked&&navigator.locks?.request)return navigator.locks.request('ozon-epson:'+c,()=>epsonRemember(c,lines,row,route,jpeg,copies,dpi,guard,printer,part,true));
  if(!Number.isSafeInteger(copies)||copies<1||copies>50)throw Error('Допустимо 1–50 копий в задании');
  const j={...part,id:crypto.randomUUID(),at:Date.now(),article:row.article,sheet:row.sheet,route,printer,copies,dpi,status:'uncertain',lines:lines.map(l=>({key:l.key,posting:l.post.posting_number,target:l.done+l.left,quantity:l.left,rule:l.r}))};
+ if(part&&!part.manual&&!epsonPartInfo(j))throw Error('Некорректное распределение листов по заказам');
  guard();
  await smallCacheWrite(epsonImageKey(c,j.id),{blob:jpeg});guard();
  const blocked=epsonBlocked(c,part?.partyId),latest=currentLines(c).filter(l=>lines.some(x=>x.key===l.key));
- const collision=part&&epsonJournal(c).some(x=>x.partyId===part.partyId&&x.status!=='released'&&x.rowIds?.some(id=>part.rowIds.includes(id)));
+ const history=epsonJournal(c),info=part&&!part.manual?epsonPartInfo(j):null;
+ const collision=part&&history.some(x=>x.partyId===part.partyId&&x.status!=='released'&&(x.rowIds?.some(id=>part.rowIds.includes(id))||info&&x.article===j.article&&epsonPartInfo(x)?.signature!==info.signature));
  if(collision||lines.some(l=>blocked.has(l.key))||groupSnapshot(latest)!==groupSnapshot(lines)){await epsonDeleteImage(c,j.id);throw Error('Заказ уже отправлен или изменился. Обновите очередь.')}
  try{epsonWrite(c,[j,...epsonJournal(c)])}catch(e){await epsonDeleteImage(c,j.id);throw e}
  return j;
@@ -1254,9 +1276,10 @@ function confirmEpsonSheets(c,j){
  if(!current||current.status!==j.status||current.status==='released')throw Error('Статус изменился. Обновите историю.');
  current.status='printed';current.printedAt=Date.now();epsonWrite(c,list);
  if(current.manual)return 'Ручная печать подтверждена.';
- if(current.rowIds){
-  const done=new Set(list.filter(x=>x.partyId===j.partyId&&x.article===j.article&&x.status==='printed').flatMap(x=>x.rowIds||[]));
-  if(done.size!==j.totalRows)return 'Подтверждена часть тиража. Осталось подтвердить '+(j.totalRows-done.size)+' листов.';
+ if(current.rowIds||current.totalRows){
+  const group=epsonPartGroups(list).get(JSON.stringify([current.partyId,current.article]));
+  if(!group||group.invalid)return 'Некорректная история частей тиража. Заказы не закрыты автоматически.';
+  if(!epsonPartComplete(group,true))return 'Подтверждена часть тиража. Осталось подтвердить '+(current.totalRows-[...group.rows.values()].filter(s=>s==='printed').length)+' листов.';
  }
  const st=states(c);
  for(const l of current.lines)if((Number(st[l.key]?.printed)||0)<l.target)st[l.key]={printed:l.target,rule:l.rule,at:Date.now()};
