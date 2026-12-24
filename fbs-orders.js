@@ -3524,7 +3524,7 @@ function auditProductExport(x){
  const dlg=E('dialog','',document.body);dlg.style='position:fixed;inset:0;margin:auto;width:min(95vw,760px);max-height:84dvh;overflow:auto;color:inherit;background:var(--app-panel,#20232e);border:1px solid #8885;border-radius:14px;padding:14px;box-sizing:border-box';
  const head=E('div','',dlg);head.style='position:sticky;top:0;z-index:2;background:var(--app-panel,#20232e);display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0';E('strong','Подготовка оригиналов · ТЕСТ',head);B(head,'Закрыть',()=>dlg.close());
 
- const note=E('small','Тест · ничего не сохраняется и не печатается.',dlg);note.style='display:block;margin:4px 0 8px';
+ const note=E('small','Тест · рабочая база и печать не меняются. Проверенные исходники можно сохранить отдельно.',dlg);note.style='display:block;margin:4px 0 8px';
  const controls=E('div','',dlg);controls.style='display:flex;gap:6px;flex-wrap:wrap';
  const start=B(controls,'Проверить каталог',()=>void run());start.className='primary';start.style='flex:1';
  const stop=B(controls,'Стоп',()=>controller?.abort());stop.hidden=true;stop.disabled=true;
@@ -3546,7 +3546,7 @@ function auditProductExport(x){
   ready:!closed&&exportReady&&!controller&&owner===$('sellerClient').value.trim()&&ownerKey===$('sellerToken').value.trim(),
   client:owner,
   products:all.map(x=>({offer_id:String(x.article),product_id:String(x.id)}))
- }));
+ }),photoZip);
  else E('small','Модуль сравнения JSON недоступен. Перезагрузите страницу.',stagingPreview);
 
  // FBS 91: sequential local ZIP downloads; original image bytes preserved.
