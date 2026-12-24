@@ -3524,7 +3524,7 @@ function auditProductExport(x){
  const dlg=E('dialog','',document.body);dlg.style='position:fixed;inset:0;margin:auto;width:min(95vw,760px);max-height:84dvh;overflow:auto;color:inherit;background:var(--app-panel,#20232e);border:1px solid #8885;border-radius:14px;padding:14px;box-sizing:border-box';
  const head=E('div','',dlg);head.style='position:sticky;top:0;z-index:2;background:var(--app-panel,#20232e);display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0';E('strong','Подготовка оригиналов · ТЕСТ',head);B(head,'Закрыть',()=>dlg.close());
 
- const note=E('small','Тест · рабочая база и печать не меняются. Проверенные исходники можно сохранить отдельно.',dlg);note.style='display:block;margin:4px 0 8px';
+ const note=E('small','Тест · проверенные исходники хранятся отдельно. Перенос в рабочую базу требует отдельного подтверждения.',dlg);note.style='display:block;margin:4px 0 8px';
  const controls=E('div','',dlg);controls.style='display:flex;gap:6px;flex-wrap:wrap';
  const start=B(controls,'Проверить каталог',()=>void run());start.className='primary';start.style='flex:1';
  const stop=B(controls,'Стоп',()=>controller?.abort());stop.hidden=true;stop.disabled=true;
@@ -3539,14 +3539,78 @@ function auditProductExport(x){
  let controller=null,all=[],limit=20,closed=false,owner='',ownerKey='',exportReady=false,exportSummary=null;
  const reviewed=new Map();let draftDialog=null,printOptions=[];
 
+
+ // FBS 92: explicit bridge from isolated staging to the existing original registry.
+ let auditGeneration=0;
+ function auditProfiles(client){
+  if(client!==ptClient())return [];
+  const rules=readRules(client),cats=new Set(printCategories(client));
+  for(const k of Object.keys(rules)){try{const a=JSON.parse(k);if(Array.isArray(a)&&a.length===1&&typeof a[0]==='string'&&a[0])cats.add(a[0])}catch{}}
+  return [...cats].sort((a,b)=>a.localeCompare(b,'ru')).flatMap(category=>{
+   const r=rules[categoryKey(category)];if(!smallRule(r))return [];
+   const grid=window.stickerFbsGrid(r);
+   return [{category,rule:{...r},grid,valid:true,signature:JSON.stringify([smallRuleKey(r),grid])}];
+  });
+ }
+ function auditImportDecision(meta,blob,next){
+  if(!meta&&!blob)return 'new';
+  if(meta&&blob&&meta.sha256===next.sha256&&meta.category===next.category&&meta.size===next.size&&blob.size===next.size&&(!meta.product_id||String(meta.product_id)===next.product_id))return 'already';
+  return 'conflict';
+ }
+ async function auditApply(client,entries,getRecord,checkContext,progress){
+  if(libraryWriting||bindingOriginals.size||smallRun||smallTestDialog||smallAutoScanning||libraryPrintDialog||window.backupRestoring||busy)throw Error('Закончите другие операции с оригиналами и печатью');
+  const keys=entries.map(e=>key(client,e.offer_id));if(new Set(keys).size!==keys.length)throw Error('Повтор артикула');
+  const guard=()=>{checkContext();if(client!==ptClient()||window.backupRestoring||smallRun||smallTestDialog||libraryPrintDialog)throw Error('Магазин изменился или началась другая операция')};
+  guard();libraryWriting=true;for(const k of keys)bindingOriginals.add(k);
+  let added=0,already=0,conflict=0,failed=0,done=0,metas=[],errors=[],stopped='';
+  try{
+   const db=await openDb();
+   for(const e of entries){
+    guard();
+    try{
+     const r=await getRecord(e);guard();
+     const p=auditProfiles(client).find(p=>p.category===e.category&&p.signature===e.signature);
+     if(!p||window.OzonAuditStagingTest.matchingProfiles(e.geometry,[p]).length!==1)throw Error('Правило печати изменилось');
+     if(r.offer_id!==e.offer_id||r.product_id!==e.product_id||r.client!==client||r.ready_for_autoprint!==false||!(r.blob instanceof Blob)||r.blob.size!==r.size||!['image/png','image/jpeg','image/webp'].includes(r.blob.type)||await originalHash(r.blob)!==e.sha256)throw Error('Некорректный оригинал');
+     guard();const k=key(client,e.offer_id);
+     const next={key:k,client,article:e.offer_id,product_id:e.product_id,name:e.name||e.offer_id,category:e.category,filename:r.name,created:Date.now(),size:r.blob.size,mime:r.blob.type,sha256:e.sha256,storage:'local'};
+     const state=await new Promise((ok,no)=>{
+      const tx=db.transaction(['meta','images'],'readwrite'),ms=tx.objectStore('meta'),bs=tx.objectStore('images');let reason,state;
+      const fail=err=>{reason=err;try{tx.abort()}catch{}};
+      const q=ms.get(k);q.onsuccess=()=>{const b=imageGet(bs,k);b.onerror=()=>fail(Error('Не удалось прочитать старый оригинал'));b.onsuccess=()=>{try{
+       guard();state=auditImportDecision(q.result,b.result,next);
+       if(state==='new'){ms.add(next);imagePut(bs,r.blob,k,next.sha256)}
+      }catch(err){fail(err)}}};
+      tx.oncomplete=()=>ok(state);tx.onabort=tx.onerror=()=>no(reason||tx.error||Error('Не удалось записать оригинал'));
+     });
+     if(state==='conflict'){conflict++;errors.push(e.offer_id+': рабочий оригинал или категория уже отличаются')}
+     else{
+      const meta=await dbRead('meta',k);if(!meta||auditImportDecision(meta,await dbRead('images',k),next)!=='already')throw Error('Запись не подтверждена');
+      await verifyLocalOriginal(meta);metas.push(meta);
+      if(state==='new')added++;else already++;
+     }
+    }catch(err){guard();failed++;errors.push(e.offer_id+': '+String(err.message||err))}
+    done++;progress('Обработано '+done+' / '+entries.length+' · добавлено '+added+' · уже было '+already+' · конфликтов '+conflict+' · ошибок '+failed);
+   }
+  }catch(err){stopped=String(err.message||err)}
+  try{
+   let backed=false,backupError='';
+   if(metas.length&&client===ptClient()&&!window.backupRestoring){
+    try{backed=await confirmOriginalBackup(client,metas)}catch(err){backupError=String(err.message||err)}
+   }
+   if(client===ptClient()){try{await refreshRegistry(client);show()}catch(err){backupError+=(backupError?'; ':'')+'Обновление очереди: '+String(err.message||err)}}
+   return (stopped?'Остановлено: '+stopped+'. ':'Готово. ')+'Добавлено: '+added+'; уже было: '+already+'; конфликтов: '+conflict+'; ошибок: '+failed+'; обработано '+done+' / '+entries.length+'. '+(metas.length?(backed?'Резервная копия подтверждена.':'Резервная копия не подтверждена: проверьте папку резервирования. '):'Нет записей для резервирования. ')+(backupError?backupError+'\n':'')+(errors.length?'\n'+errors.join('\n'):'')+'\nОригиналы добавлены без отправки заданий Epson. Обычная очередь FBS использует сохранённые категории.';
+  }finally{libraryWriting=false;for(const k of keys)bindingOriginals.delete(k);smallAutoSchedule()}
+ }
+
  // FBS 92: safe, read-only comparison of final manual-review JSON with the live catalog snapshot.
  const stagingPreview=E('details','',advanced);
  E('summary','Загрузить итоговый JSON · тестовое сравнение',stagingPreview);
  if(window.OzonAuditStagingTest)window.OzonAuditStagingTest.mount(stagingPreview,()=>({
   ready:!closed&&exportReady&&!controller&&owner===$('sellerClient').value.trim()&&ownerKey===$('sellerToken').value.trim(),
-  client:owner,
+  client:owner,generation:auditGeneration,
   products:all.map(x=>({offer_id:String(x.article),product_id:String(x.id)}))
- }),photoZip);
+ }),photoZip,{profiles:auditProfiles,apply:auditApply});
  else E('small','Модуль сравнения JSON недоступен. Перезагрузите страницу.',stagingPreview);
 
  // FBS 91: sequential local ZIP downloads; original image bytes preserved.
@@ -3629,7 +3693,7 @@ function auditProductExport(x){
  finally{photoAbort=null;if(!closed){start.disabled=!!controller;if(!photoValid()){clearPhotoZip();photoProgress.hidden=true;}photoSync();}}
  }
 
- function resetExport(){exportReady=false;exportSummary=null;exportButton.disabled=true;photoReset();}
+ function resetExport(){auditGeneration++;exportReady=false;exportSummary=null;exportButton.disabled=true;photoReset();}
  function clearDrafts(){reviewed.clear();if(draftDialog?.open)draftDialog.close();printOptions=[];}
  function downloadAudit(){if(!exportReady||controller||!all.length||owner!==$('sellerClient').value.trim()||ownerKey!==$('sellerToken').value.trim())return;try{const payload={format:'ozon-catalog-audit-v1',created_at:new Date().toISOString(),scope:'ALL (без отдельного поиска архива)',...exportSummary,products:all.map(auditProductExport)};const blob=new Blob([JSON.stringify(payload)],{type:'application/json;charset=utf-8'});const url=URL.createObjectURL(blob);const a=E('a','',document.body);a.href=url;a.download='ozon-catalog-audit-'+new Date().toISOString().slice(0,10)+'.json';a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}catch(e){status.textContent='Ошибка формирования файла: '+e.message;}}
  const names={exact:'10×7 / 16 шт.',likely:'16 шт. · размер неизвестен',smallExact:'9×6,5 / 18 шт.',smallLikely:'18 шт. · размер неизвестен',review:'Нужно проверить',different:'Другой размер',other:'Не относится',unread:'Нет данных'};
