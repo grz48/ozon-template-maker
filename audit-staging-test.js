@@ -244,17 +244,118 @@ function mountOriginalCheck(parent,getAudit,getSnapshot,zip){
  return reset;
 }
 
-function mount(parent,getSnapshot,zip){
- const intro=document.createElement('p');intro.textContent='Сравнение JSON и отдельная тестовая база оригиналов. Рабочая база, Ozon, настройки и печать не меняются.';parent.appendChild(intro);
+
+/* Bulk category bridge: only exact, already configured local print profiles. */
+const geometryKey=g=>g?JSON.stringify([g.width_cm,g.height_cm,g.pack_quantity,g.per_sheet,g.columns,g.rows,g.rotation_degrees]):'';
+function matchingProfiles(g,profiles){
+ if(!g)return [];
+ return profiles.filter(p=>{
+  const r=p.rule||{},z=p.grid||{};
+  return p.valid===true&&typeof p.category==='string'&&!!p.category&&r.sheet==='A4'&&r.orientation==='portrait'&&r.width===g.width_cm&&r.height===g.height_cm&&r.pack===g.pack_quantity&&r.perSheet===g.per_sheet&&z.cols===g.columns&&z.rows===g.rows&&Number(z.rotate||0)===g.rotation_degrees&&Math.abs(z.w-(g.rotation_degrees?g.height_cm:g.width_cm)*10)<.01&&Math.abs(z.h-(g.rotation_degrees?g.width_cm:g.height_cm)*10)<.01;
+ });
+}
+function categoryPlan(audit,snapshot,stored,profiles,choices={}){
+ inspect(audit,snapshot.products);
+ const ids=new Map(),records=new Map(),duplicates=new Set();
+ for(const x of snapshot.products){const k=String(x.offer_id);if(!ids.has(k))ids.set(k,[]);ids.get(k).push(String(x.product_id))}
+ for(const x of stored){if(records.has(x.offer_id))duplicates.add(x.offer_id);records.set(x.offer_id,x)}
+ const entries=[];
+ for(const p of audit.products){
+  const g=geometryCandidate(p),s=records.get(p.offer_id),live=ids.get(p.offer_id)||[],reason=[];
+  let status='candidate',category='',signature='';
+  if(!g){status='excluded';reason.push('Отложенный / нестандартный товар')}
+  else if(live.length!==1||live[0]!==p.product_id){status='blocked';reason.push('Нет точного совпадения с каталогом')}
+  else if(Number.isInteger(p.photo_evidence?.pack_quantity)&&p.photo_evidence.pack_quantity!==p.proposed_print.pack_quantity){status='blocked';reason.push('Конфликт количества на фото')}
+  else if(!s){status='missing_original';reason.push('Нет сохранённого проверенного оригинала')}
+  else if(duplicates.has(p.offer_id)||s.client!==snapshot.client||s.key!==stagedKey(snapshot.client,p.offer_id)||s.product_id!==p.product_id||s.ready_for_autoprint!==false||geometryKey(s.geometry)!==geometryKey(g)||!Number.isSafeInteger(s.size)||s.size<1||!/^[a-f0-9]{64}$/.test(s.sha256)){status='blocked';reason.push('Несовпадение данных тестового оригинала')}
+  else{
+   const candidates=matchingProfiles(g,profiles),choice=choices[geometryKey(g)],selected=choice?candidates.find(x=>x.category===choice):candidates.length===1?candidates[0]:null;
+   if(!selected){status=candidates.length?'choose_category':'missing_profile';reason.push(candidates.length?'Выберите категорию':'Нет существующего подходящего правила печати')}
+   else{category=selected.category;signature=selected.signature}
+  }
+  entries.push({offer_id:p.offer_id,product_id:p.product_id,name:String(p.title||''),geometry:g,status,category,signature,sha256:s?.sha256||null,reasons:reason});
+ }
+ const summary={};for(const e of entries)summary[e.status]=(summary[e.status]||0)+1;
+ return {schema:'ozon-category-plan-v1',preview_only:true,auto_apply:false,ready_for_autoprint:false,summary,entries};
+}
+function mountCategoryBridge(parent,getAudit,getSnapshot,adapter){
+ if(!adapter)return ()=>{};
+ const panel=document.createElement('details');parent.appendChild(panel);
+ const add=(tag,t)=>{const e=document.createElement(tag);e.textContent=t;panel.appendChild(e);return e};
+ add('summary','Массовое назначение категорий · тестовая ветка');
+ add('p','Только существующие локальные категории с точным правилом печати. Для записи в рабочую базу требуется отдельное подтверждение. Правила печати и карточки Ozon не изменяются; Epson не запускается.');
+ const prepare=add('button','Проверить категории и оригиналы');prepare.type='button';
+ const selectors=add('div',''),msg=add('p','');msg.setAttribute('role','status');msg.style='white-space:pre-wrap;overflow-wrap:anywhere';
+ const save=add('button','Скачать план категорий');save.type='button';save.hidden=true;
+ const apply=add('button','Добавить проверенные оригиналы в рабочую базу');apply.type='button';apply.hidden=true;
+ let rev=0,context=null,result=null,working=false;
+ const key=s=>JSON.stringify([s.client,s.generation,s.products.map(p=>[p.offer_id,p.product_id]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))]);
+ const profileKey=p=>JSON.stringify(p.map(x=>[x.category,x.signature]).sort((a,b)=>a[0].localeCompare(b[0])));
+ function reset(){rev++;context=null;result=null;selectors.replaceChildren();save.hidden=apply.hidden=true;msg.textContent=''}
+ function lock(on){working=on;prepare.disabled=save.disabled=apply.disabled=on;for(const e of selectors.querySelectorAll('select'))e.disabled=on}
+ function guard(ctx,token){
+  const s=getSnapshot();if(rev!==token||getAudit()!==ctx.audit||!s?.ready||key(s)!==ctx.key||profileKey(adapter.profiles(s.client))!==ctx.profileKey)throw Error('Каталог, аудит или категории изменились; повторите проверку');
+ }
+ function render(){
+  const c=context;if(!c)return;
+  result=categoryPlan(c.audit,c.snapshot,c.records,c.profiles,c.choices);
+  const a=result.summary;
+  msg.textContent='Кандидатов на добавление: '+(a.candidate||0)+' · нет оригинала: '+(a.missing_original||0)+' · нет правила: '+(a.missing_profile||0)+' · выбрать категорию: '+(a.choose_category||0)+' · заблокировано: '+(a.blocked||0)+' · отложено/нестандартно: '+(a.excluded||0)+'.\nСначала скачайте резервные ZIP-копии оригиналов. Существующие рабочие записи не заменяются.';
+  save.hidden=false;apply.hidden=!(a.candidate>0);
+ }
+ prepare.onclick=async()=>{
+  if(working)return;reset();const token=rev, s=getSnapshot(),audit=getAudit();
+  if(!s?.ready||!audit){msg.textContent='Сначала сравните аудит v6 с каталогом';return}
+  lock(true);
+  try{
+   const profiles=adapter.profiles(s.client),ctx={audit,snapshot:s,key:key(s),profiles,profileKey:profileKey(profiles),records:[],choices:{}};
+   ctx.records=await stageRead(s.client);guard(ctx,token);context=ctx;
+   const geometries=new Map();for(const p of audit.products){const g=geometryCandidate(p);if(g)geometries.set(geometryKey(g),g)}
+   for(const [k,g] of geometries){
+    const label=document.createElement('label');label.style='display:block;margin:8px 0';label.textContent=g.width_cm+' × '+g.height_cm+' см · '+g.pack_quantity+' шт. · '+g.per_sheet+' на листе';selectors.appendChild(label);
+    const sel=document.createElement('select');sel.style='width:100%';label.appendChild(sel);
+    const candidates=matchingProfiles(g,profiles);
+    const option=(v,t)=>{const o=document.createElement('option');o.value=v;o.textContent=t;sel.appendChild(o)};
+    option('',candidates.length?'Выберите категорию':'Нет подходящего правила');
+    for(const p of candidates)option(p.category,p.category);
+    if(candidates.length===1){sel.value=candidates[0].category;ctx.choices[k]=sel.value}
+    sel.onchange=()=>{ctx.choices[k]=sel.value;render()};
+   }
+   render();
+  }catch(e){if(token===rev)msg.textContent=String(e.message||e)}finally{lock(false)}
+ };
+ save.onclick=()=>{try{if(!context||!result)return;guard(context,rev);download(result,'ozon-category-plan-v1.json')}catch(e){msg.textContent=e.message;apply.hidden=true}};
+ apply.onclick=async()=>{
+  if(working||!context||!result)return;const ctx=context,token=rev,rows=result.entries.filter(e=>e.status==='candidate');
+  if(!rows.length)return;
+  try{guard(ctx,token)}catch(e){msg.textContent=e.message;apply.hidden=true;return}
+  if(!root.confirm('Добавить до '+rows.length+' оригиналов в рабочую базу с выбранными локальными категориями? Проверьте резервные ZIP. Существующие оригиналы и правила не заменяются. После добавления обычная очередь FBS может автоматически подготовить листы, но не отправляет их на Epson.'))return;
+  lock(true);apply.hidden=true;
+  try{
+   const records=new Map(ctx.records.map(r=>[r.offer_id,r]));
+   const out=await adapter.apply(ctx.snapshot.client,rows,async e=>{
+    guard(ctx,token);const r=records.get(e.offer_id);
+    if(!r||!(r.blob instanceof Blob)||r.blob.size!==r.size||r.sha256!==e.sha256||await stageHash(r.blob)!==e.sha256)throw Error('Тестовый исходник повреждён');
+    guard(ctx,token);return r;
+   },()=>guard(ctx,token),s=>{msg.textContent=s});
+   msg.textContent=out;context=null;result=null;save.hidden=true;
+  }catch(e){msg.textContent='Операция остановлена: '+String(e.message||e)+'. Проверьте рабочую базу перед повтором.';context=null;result=null;save.hidden=true}
+  finally{lock(false)}
+ };
+ return reset;
+}
+
+function mount(parent,getSnapshot,zip,adapter){
+ const intro=document.createElement('p');intro.textContent='Сравнение JSON и отдельная тестовая база. Перенос в рабочую базу только отдельной кнопкой с подтверждением. Ozon, правила и Epson не меняются.';parent.appendChild(intro);
  const input=document.createElement('input');input.type='file';input.accept='.json,application/json';input.style='width:100%;margin:8px 0';parent.appendChild(input);
  const msg=document.createElement('p');msg.setAttribute('role','status');msg.style='white-space:pre-wrap;overflow-wrap:anywhere';msg.textContent='Сначала выполните «Проверить каталог», потом выберите итоговый JSON v6.';parent.appendChild(msg);
  const b=document.createElement('button');b.type='button';b.textContent='Скачать протокол сравнения';b.hidden=true;parent.appendChild(b);
  const planButton=document.createElement('button');planButton.type='button';planButton.textContent='Скачать схему раскладки А4 · ТЕСТ';planButton.hidden=true;parent.appendChild(planButton);
- let last=null,lastData=null;const resetOriginalCheck=mountOriginalCheck(parent,()=>lastData,getSnapshot,zip);b.onclick=()=>{if(last)download(last)};
+ let last=null,lastData=null;const resetOriginalCheck=mountOriginalCheck(parent,()=>lastData,getSnapshot,zip);const resetCategoryBridge=mountCategoryBridge(parent,()=>lastData,getSnapshot,adapter);b.onclick=()=>{if(last)download(last)};
  planButton.onclick=()=>{if(lastData&&last)download(makeGeometryPlan(lastData),'ozon-a4-layout-geometry-preview-v1.json')};
  let auditRevision=0;
  input.onchange=async()=>{
-  const rev=++auditRevision;last=null;lastData=null;resetOriginalCheck();b.hidden=true;planButton.hidden=true;const f=input.files?.[0];if(!f)return;
+  const rev=++auditRevision;last=null;lastData=null;resetOriginalCheck();resetCategoryBridge();b.hidden=true;planButton.hidden=true;const f=input.files?.[0];if(!f)return;
   try{
    const snapshot=getSnapshot();if(!snapshot?.ready)throw Error('Каталог ещё не загружен или операция выполняется');
    if(f.size>10*1024*1024||!f.size)throw Error('JSON должен быть непустым и меньше 10 МБ');
@@ -266,5 +367,5 @@ function mount(parent,getSnapshot,zip){
   }catch(e){if(rev===auditRevision)msg.textContent='Ошибка тестовой проверки: '+String(e.message||e)}
  };
 }
-root.OzonAuditStagingTest={inspect,makeGeometryPlan,geometryCandidate,inspectOriginalPlan,verifyOriginalFiles,stageDecision,stageGroups,stageArchive,mount};
+root.OzonAuditStagingTest={inspect,makeGeometryPlan,geometryCandidate,inspectOriginalPlan,verifyOriginalFiles,stageDecision,stageGroups,stageArchive,matchingProfiles,categoryPlan,geometryKey,mount};
 })(window);
