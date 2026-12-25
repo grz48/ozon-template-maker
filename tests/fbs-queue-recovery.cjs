@@ -10,7 +10,7 @@ function extract(name){
  return lines.slice(0,end+1).join('\n');
 }
 function runTests(src){
- const names=['epsonPartInfo','epsonPartGroups','epsonPartComplete','epsonAcceptedTargets','recoveryAllocation','recoveryRows','validatePartyRows','lineKey','validateEpsonReply','buildSmallBatch','pendingLines'];
+ const names=['epsonPartInfo','epsonPartGroups','epsonPartComplete','epsonAcceptedTargets','recoveryAllocation','recoveryRows','validatePartyRows','lineKey','isEpsonDuplicate','epsonPendingRows','validateEpsonReply','buildSmallBatch','pendingLines'];
  class MockBlob{constructor(){this.type='image/png';this.size=10}}
  const plan=(q,r)=>Number.isSafeInteger(q)&&q>=0&&r?.pack&&r.perSheet?{pieces:q*r.pack,sheets:Math.ceil(q*r.pack/r.perSheet)}:null;
  const api=new Function('planLine','smallRuleKey','Blob','smallLayoutRule','smallRule','printTransformSignature',names.map(extract).join('\n')+'\nreturn {'+names.join(',')+'}')(plan,JSON.stringify,MockBlob,r=>r?.sheet==='A4',r=>r.pack%r.perSheet===0,()=> '');
@@ -54,6 +54,17 @@ function runTests(src){
  reject('missing job ID',()=>api.validateEpsonReply({ok:true,status:200},{...reply,jobId:''},'1',true,'id',10));
  reject('HTTP failure',()=>api.validateEpsonReply({ok:false,status:500},reply,'1',true,'id',10));
  api.validateEpsonReply({ok:true,status:200},{status:'preview',printer:'1'},'1',false);ok('dry run no acceptance',true);
+ const queue=Array.from({length:22},(_,i)=>({id:i+1,article:i<4?'01378139927':i<8?'013777283211':'other-'+i}));
+ const selected=api.epsonPendingRows(queue,new Set(),new Set([1,2,3,4]));
+ ok('22-sheet conflict: keep 4 disputed and continue 18 independent sheets',selected.pending.length===18&&selected.blockedArticles.has('01378139927'));
+ const partial=api.epsonPendingRows(queue,new Set([5,6]),new Set([1,2]));
+ ok('hold remaining rows of same disputed article',partial.pending.length===16&&partial.pending.every(r=>r.article!=='01378139927'));
+ ok('409 duplicate explicitly recognized',api.isEpsonDuplicate({status:409},{code:'DUPLICATE_PRINT'}));
+ ok('unrelated 409 not a duplicate',!api.isEpsonDuplicate({status:409},{code:'OTHER'}));
+ ok('ordinary timeout not a duplicate',!api.isEpsonDuplicate({status:504},{code:'DUPLICATE_PRINT'}));
+ let duplicate;
+ try{api.validateEpsonReply({ok:false,status:409},{code:'DUPLICATE_PRINT'},'3',true,'id',4)}catch(e){duplicate=e}
+ ok('duplicate never acknowledged as accepted',duplicate?.code==='DUPLICATE_PRINT');
  return tests;
 }
 const results=runTests(src);for(const n of results)console.log('PASS '+n);console.log(results.length+' / '+results.length+' checks passed');
