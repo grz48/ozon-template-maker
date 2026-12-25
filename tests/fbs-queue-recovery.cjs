@@ -10,7 +10,7 @@ function extract(name){
  return lines.slice(0,end+1).join('\n');
 }
 function runTests(src){
- const names=['epsonPartInfo','epsonPartGroups','epsonPartComplete','epsonAcceptedTargets','recoveryAllocation','recoveryRows','validatePartyRows','lineKey','isEpsonDuplicate','epsonPendingRows','validateEpsonReply','buildSmallBatch','pendingLines'];
+ const names=['epsonPartInfo','epsonPartGroups','epsonPartComplete','epsonAcceptedTargets','recoveryAllocation','recoveryRows','validatePartyRows','lineKey','isEpsonDuplicate','epsonPendingRows','epsonPartyProgress','epsonProgressText','epsonPartyDiagnostic','validateEpsonReply','buildSmallBatch','pendingLines'];
  class MockBlob{constructor(){this.type='image/png';this.size=10}}
  const plan=(q,r)=>Number.isSafeInteger(q)&&q>=0&&r?.pack&&r.perSheet?{pieces:q*r.pack,sheets:Math.ceil(q*r.pack/r.perSheet)}:null;
  const api=new Function('planLine','smallRuleKey','Blob','smallLayoutRule','smallRule','printTransformSignature',names.map(extract).join('\n')+'\nreturn {'+names.join(',')+'}')(plan,JSON.stringify,MockBlob,r=>r?.sheet==='A4',r=>r.pack%r.perSheet===0,()=> '');
@@ -65,6 +65,20 @@ function runTests(src){
  let duplicate;
  try{api.validateEpsonReply({ok:false,status:409},{code:'DUPLICATE_PRINT'},'3',true,'id',4)}catch(e){duplicate=e}
  ok('duplicate never acknowledged as accepted',duplicate?.code==='DUPLICATE_PRINT');
+ const orderA=line('pA',2,r,'01378139927'),orderB=line('pB',9,r,'other');
+ const savedRows=Array.from({length:22},(_,i)=>({id:i+1,article:i<4?orderA.m.article:orderB.m.article,sheet:'A4',blob:new MockBlob()}));
+ const ja={id:'reqA',partyId:'saved',article:orderA.m.article,printer:'3',totalRows:4,copies:4,rowIds:[1,2,3,4],status:'uncertain',duplicateConflict:true,lines:[{key:orderA.key,posting:'pA',target:2,quantity:2,rule:r}]};
+ const p1=api.epsonPartyProgress(savedRows,[orderA,orderB],'saved',[ja],{});
+ ok('22 sheet progress distinguishes 18 ready and 4 disputed',p1.total===22&&p1.pending===18&&p1.uncertain===4&&p1.accepted===0&&p1.held===0);
+ const p2=api.epsonPartyProgress(savedRows,[orderA,orderB],'saved',[{...ja,copies:2,rowIds:[1,2]}],{});
+ ok('remaining sheets of disputed article shown separately',p2.pending===18&&p2.uncertain===2&&p2.held===2);
+ const p3=api.epsonPartyProgress(savedRows,[orderA,orderB],'saved',[ja],{[orderB.key]:{printed:9}});
+ ok('completed independent article shown as accepted',p3.accepted===18&&p3.uncertain===4&&p3.pending===0);
+ ok('article counters total equals party',p3.articles.every(a=>a.total===a.accepted+a.pending+a.held+a.uncertain));
+ const report=api.epsonPartyDiagnostic({id:'saved',dpi:400,rows:savedRows,orderLines:[orderA,orderB],password:'SENSITIVE'},[{...ja,token:'SENSITIVE',image:'SENSITIVE'}],{});
+ ok('diagnostic links request and order',report.jobs[0].requestId==='reqA'&&report.orders[0].posting==='pA'&&report.counts.pending===18);
+ ok('diagnostic excludes secrets and blobs',!JSON.stringify(report).includes('SENSITIVE')&&!JSON.stringify(report).includes('"blob"')&&report.readOnly===true);
+ ok('diagnostic progress text includes independent pending count',api.epsonProgressText(p1).includes('можно отправить 18'));
  return tests;
 }
 const results=runTests(src);for(const n of results)console.log('PASS '+n);console.log(results.length+' / '+results.length+' checks passed');
