@@ -376,7 +376,7 @@ window.stickerFbsGrid=fbsGrid;
 window.stickerRenderFbs=async function(file,r,count,onPage,options={}){
  const report=typeof options.progress==='function'?options.progress:()=>{};
  const dpi=validDpi(options.dpi),fixed=options.cut!==undefined;
- if(fixed&&!['white','black'].includes(options.cut))throw Error('Некорректный цвет линий FBS');
+ if(fixed&&!(/^(white|black|#[0-9a-f]{6})$/i.test(options.cut)))throw Error('Некорректный цвет линий FBS');
  const dims={A3:[297,420],A4:[210,297],A5:[148,210],'10×15':[100,150]}[r.sheet];
  if(!dims||!Number.isSafeInteger(count)||count<1)throw Error('Неподдерживаемый формат или количество');
  const w=r.width*10,h=r.height*10,cap=r.perSheet;
