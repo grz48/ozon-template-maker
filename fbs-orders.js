@@ -1335,6 +1335,61 @@ function epsonUpload(form,password,meter,info,onUploaded=()=>{}){
          try{xhr.send(form)}catch(e){fail('send-error')}
        });
 }
+// Optional server protocol: only acknowledged chunks count toward progress.
+// Never fall back to a legacy print POST after starting a resumable request.
+function epsonResumeMissing(received,size,chunkSize){
+ const n=Math.ceil(size/chunkSize);
+ if(!Array.isArray(received)||received.some(i=>!Number.isSafeInteger(i)||i<0||i>=n)||new Set(received).size!==received.length)throw Error('Некорректный список частей Worker');
+ const done=new Set(received),missing=[];let loaded=0;
+ for(let i=0;i<n;i++)if(done.has(i))loaded+=Math.min(chunkSize,size-i*chunkSize);else missing.push(i);
+ return {loaded,missing};
+}
+async function epsonUploadWithResume(form,password,meter,info,onUploaded,guard){
+ const root='https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/upload/',headers={Authorization:'Basic '+btoa('admin:'+password)};
+ const file=form.get('file'),dry=form.get('dryRun')==='true',id=form.get('requestId')||(dry?crypto.randomUUID():null),started=Date.now();
+ if(!(file instanceof Blob)||file.type!=='image/jpeg'||!id)return epsonUpload(form,password,meter,info,onUploaded);
+ const chunkSize=256*1024;
+ let loaded=0;
+ function err(msg,reason='network',httpStatus=null){const e=Error(msg);e.transferReason=reason;e.httpStatus=httpStatus;e.transfer={loaded,total:file.size,uploaded:loaded===file.size,elapsedMs:Date.now()-started};return e}
+ async function pause(attempt){guard();for(let i=0;i<60&&navigator.onLine===false;i++){info.textContent='Нет сети · сохранённые части не потеряны';await new Promise(ok=>setTimeout(ok,1000));guard()}if(navigator.onLine===false)throw err('Интернет не восстановился');if(attempt)await new Promise(ok=>setTimeout(ok,Math.min(5000,attempt*1000)));guard()}
+ async function call(action,method='GET',body,index){
+  guard();const u=new URL(root+action);u.searchParams.set('requestId',id);if(index!==undefined)u.searchParams.set('index',String(index));
+  let r;try{r=await fetch(u,{method,headers:{...headers,...(body===undefined?{}:{'Content-Type':typeof body==='string'?'application/json':'application/octet-stream'})},body,redirect:'error',cache:'no-store',signal:AbortSignal.timeout(action==='commit'?120000:30000)})}catch(e){throw err('Связь с Worker прервана',e.name==='TimeoutError'?'timeout':'network')}
+  let data;try{data=await r.json()}catch{data=null}
+  return {r,data};
+ }
+ async function safe(action,method,body,index){let last;for(let attempt=0;attempt<5;attempt++){await pause(attempt);try{const result=await call(action,method,body,index);if(![408,429,500,502,503,504].includes(result.r.status))return result;last=err('Worker HTTP '+result.r.status,'http',result.r.status)}catch(e){last=e}}throw last||err('Worker недоступен')}
+ const cap=await safe('capabilities');
+ if(cap.r.status===401)return {ok:false,status:401,text:async()=>'Login required'};
+ if(cap.r.status===404||cap.r.ok&&cap.data?.protocol==='ozon-resume-v1'&&cap.data.enabled===false)return epsonUpload(form,password,meter,info,onUploaded);
+ if(!cap.r.ok||cap.data?.protocol!=='ozon-resume-v1'||cap.data.enabled!==true||cap.data.chunkSize!==chunkSize||file.size>cap.data.maxSize)throw err('Worker не подтвердил протокол докачки','http',cap.r.status);
+ const manifest={requestId:id,size:file.size,sha256:await originalHash(file),mime:file.type,productKind:form.get('productKind'),targetPrinter:form.get('targetPrinter'),copies:Number(form.get('copies')),postingNumber:form.get('postingNumber'),offerId:form.get('offerId'),dryRun:dry};
+ const verify=({r,data})=>{if(r.status===401)throw err('Пароль Worker отклонён','http',401);if(!data||data.protocol!=='ozon-resume-v1'||data.requestId!==id||data.size!==file.size||data.sha256!==manifest.sha256||data.chunkSize!==chunkSize)throw err('Worker не подтвердил сессию загрузки','http',r.status);return data};
+ function report(data){const p=epsonResumeMissing(data.received,file.size,chunkSize);loaded=p.loaded;meter.max=100;meter.value=Math.floor(loaded/file.size*100);info.textContent='Сохранено на сервере: '+loaded+' / '+file.size+' байт · '+(Math.ceil(file.size/chunkSize)-p.missing.length)+' / '+Math.ceil(file.size/chunkSize)+' частей';return p}
+ let state=verify(await safe('begin','POST',JSON.stringify(manifest)));
+ // PUT is idempotent for identical bytes. On network failure we can safely replay only this chunk.
+ while(state.state==='receiving'){
+  const p=report(state);if(!p.missing.length)break;
+  const i=p.missing[0],next=verify(await safe('chunk','PUT',file.slice(i*chunkSize,Math.min(file.size,(i+1)*chunkSize)),i));
+  if(next.state==='receiving'&&!next.received.includes(i))throw err('Worker не подтвердил часть','http');
+  state=next;
+ }
+ if(state.state==='receiving'&&report(state).missing.length===0){
+  onUploaded({loaded,total:file.size,uploaded:true,elapsedMs:Date.now()-started});
+  info.textContent='Все части сохранены · передаём задание Epson';
+  // If commit response is lost, the same durable session prevents duplicate submission.
+  try{state=verify(await call('commit','POST'))}catch(e){if(!epsonTransient(e))throw e;state=verify(await safe('status'))}
+ }
+ for(let attempt=0;attempt<5&&['receiving','committing'].includes(state.state);attempt++){
+  await pause(attempt);info.textContent='Проверяем сохранённое задание Epson…';
+  // Only retry commit if the authoritative durable state still says receiving.
+  if(state.state==='receiving'&&report(state).missing.length===0){try{state=verify(await call('commit','POST'))}catch(e){if(!epsonTransient(e))throw e;state=verify(await safe('status'))}}
+  else state=verify(await safe('status'));
+ }
+ if(state.state==='done'&&state.result){loaded=file.size;return {ok:true,status:state.httpStatus||200,text:async()=>JSON.stringify(state.result),transfer:{loaded,total:file.size,uploaded:true,elapsedMs:Date.now()-started}}}
+ if(state.state==='uncertain'&&state.result){return {ok:false,status:state.httpStatus>=400?state.httpStatus:502,text:async()=>JSON.stringify(state.result),transfer:{loaded,total:file.size,uploaded:loaded===file.size,elapsedMs:Date.now()-started}}}
+ throw err('Загрузка или приём Epson не подтверждены. Сессия сохранена; повтор обычной отправкой запрещён','network');
+}
 function epsonRemoteStatus(value){
  const code=String(value||'').trim().toLowerCase().slice(0,80);
  if(code==='completed')return {label:'Печать завершена по данным Epson',color:'#74dba4',kind:'completed'};
@@ -2764,7 +2819,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
        entry.state='Отправка '+librarySize(jpeg.size);paint();
        if(saved)epsonUpdate(c,saved.id,{lastTransfer:epsonTransferInfo('upload','started')});
         started=true;
-        const response=await epsonUpload(form,password,entry.uploadMeter,entry.uploadInfo,t=>{if(saved)try{epsonUpdate(c,saved.id,{lastTransfer:epsonTransferInfo('upload','awaiting-response',t)})}catch(_){}entry.state='Ожидаем подтверждение Epson';paint()});responseInfo=response;
+        const response=await epsonUploadWithResume(form,password,entry.uploadMeter,entry.uploadInfo,t=>{if(saved)try{epsonUpdate(c,saved.id,{lastTransfer:epsonTransferInfo('upload','awaiting-response',t)})}catch(_){}entry.state='Ожидаем подтверждение Epson';paint()},sendGuard);responseInfo=response;
        const raw=await response.text();
        if(response.status===401&&raw.trim()==='Login required'){
         rejectAuth();
