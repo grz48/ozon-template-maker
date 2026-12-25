@@ -45,11 +45,14 @@ function normalizePrintCrop(raw){
  return left||top||right||bottom?{w,h,left,top,right,bottom}:null;
 }
 function printCropKey(raw){return JSON.stringify(normalizePrintCrop(raw))}
-function printSettingsKey(meta){return JSON.stringify([normalizePrintColor(meta?.printColor),normalizePrintCrop(meta?.printCrop),meta?.category||'',Number(meta?.categoryChangedAt)||0])}
+function normalizeCutColor(v){return v==='white'||v==='#ffffff'?'white':v==='black'||v==='#000000'?'black':typeof v==='string'&&/^#[0-9a-f]{6}$/i.test(v)?v.toLowerCase():''}
+function articleCut(meta,override=''){return normalizeCutColor(override)||normalizeCutColor(meta?.printCut)||'white'}
+function cutLabel(v){return v==='white'?'Белая':v==='black'?'Чёрная':v||'Белая (стандарт)'}
+function printSettingsKey(meta){return JSON.stringify([normalizePrintColor(meta?.printColor),normalizePrintCrop(meta?.printCrop),meta?.category||'',Number(meta?.categoryChangedAt)||0,normalizeCutColor(meta?.printCut)])}
 function printTransformSignature(meta){
  const color=printColorSignature(meta?.printColor),crop=normalizePrintCrop(meta?.printCrop);
  // Preserve existing cache and party signatures for all articles without a crop.
- return crop?JSON.stringify(['crop-v1',crop,color]):color;
+ const base=crop?JSON.stringify(['crop-v1',crop,color]):color,cut=normalizeCutColor(meta?.printCut);return cut&&cut!=='white'?JSON.stringify(['cut-v1',base,cut]):base;
 }
 function cropRect(w,h,raw){
  const crop=normalizePrintCrop(raw);
@@ -297,7 +300,7 @@ async function saveSources(client,rows,progress=()=>{}){
   const previous=await dbRead('meta',meta.key),oldBlob=await dbRead('images',meta.key);
   if(oldBlob&&await originalHash(oldBlob)!==hash)throw Error('Для артикула '+article+' уже сохранён другой оригинал. Перезапись запрещена.');
   if(previous?.sha256&&previous.sha256!==hash)throw Error('Артикул '+article+' уже связан с другим оригиналом. Перезапись запрещена.');
-  if(previous){meta.created=previous.created??meta.created;if(previous.previousHashes)meta.previousHashes=previous.previousHashes;if(previous.previousOriginal)meta.previousOriginal=previous.previousOriginal;if(previous.previousOriginals)meta.previousOriginals=previous.previousOriginals;if(previous.updated)meta.updated=previous.updated;if(previous.printColor)meta.printColor=normalizePrintColor(previous.printColor);if(previous.printCrop)meta.printCrop=normalizePrintCrop(previous.printCrop);if(previous.categoryChangedAt)meta.categoryChangedAt=previous.categoryChangedAt}
+  if(previous){meta.created=previous.created??meta.created;if(previous.previousHashes)meta.previousHashes=previous.previousHashes;if(previous.previousOriginal)meta.previousOriginal=previous.previousOriginal;if(previous.previousOriginals)meta.previousOriginals=previous.previousOriginals;if(previous.updated)meta.updated=previous.updated;if(previous.printColor)meta.printColor=normalizePrintColor(previous.printColor);if(previous.printCrop)meta.printCrop=normalizePrintCrop(previous.printCrop);if(previous.printCut)meta.printCut=normalizeCutColor(previous.printCut);if(previous.categoryChangedAt)meta.categoryChangedAt=previous.categoryChangedAt}
   prepared.push({row,source,meta,blob,prior:JSON.stringify(previous??null),hadBlob:!!oldBlob});
   progress(prepared.length,rows.length,'Проверено исходников: '+prepared.length+' / '+rows.length);
  }
@@ -1134,9 +1137,9 @@ function layoutButton(parent,c,items,repeat=false){
      const im=E('img','',box);im.src=url;im.style='width:100%;max-height:420px;object-fit:contain;background:white';
      const a=E('a','Сохранить PNG',box);a.href=url;a.download=l.p.offer_id+'_'+l.post.posting_number+'_'+i+'.png';a.style='display:block;padding:12px;color:#b8afff';
      status.textContent='Подготовлено листов: '+n+' · '+dpi+' DPI';
-    },{dpi});
-   }
-   if(!stopped)status.textContent='Готово: '+n+' листов. Статусы печати не изменены.';
+    },{dpi,...(smallLayoutRule(l.r)?{cut:articleCut(original.meta)}:{})});
+    }
+    if(!stopped)status.textContent='Готово: '+n+' листов. Статусы печати не изменены.';
   }catch(e){if(!stopped)status.textContent='Ошибка: '+e.message+' · готовые листы ниже, если есть.'}
  });
 }
@@ -1149,7 +1152,7 @@ function smallLayoutRule(r){return validRule(r)&&smallEnabled(r)&&r.sheet==='A4'
 function smallRule(r){return smallLayoutRule(r)&&r.pack%r.perSheet===0}
 function smallRuleReason(r){if(!smallLayoutRule(r))return 'Нужна многоместная раскладка А4: проверьте размеры и количество на листе.';return 'Комплект содержит неполный лист. Откройте очередь мелких наклеек и выберите «Сформировать без лишних наклеек».'}
 function smallRuleKey(r){return JSON.stringify([r.sheet,r.width,r.height,r.orientation,r.pack,r.perSheet,r.paper,smallEnabled(r)])}
-function smallCut(c){const v=localStorage.getItem(smallCutKey(c));return ['white','black'].includes(v)?v:''}
+function smallCut(c){return 'white'}
 
 const epsonJournalKey=c=>'fbsEpsonJournal:v1:'+c;
 function epsonJournal(c){const raw=localStorage.getItem(epsonJournalKey(c));if(raw===null)return [];const v=JSON.parse(raw);if(!Array.isArray(v)||v.some(j=>!j||!Array.isArray(j.lines)||j.lines.some(a=>!a||typeof a.key!=='string'||!Number.isSafeInteger(a.target)||a.target<1)))throw Error('История Epson повреждена. Печать остановлена до проверки данных.');return v}
@@ -1573,7 +1576,7 @@ async function smallGetOriginal(c,g){
  return o;
 }
 async function smallPrepareOriginal(c,o,r,cut,guard,progress=()=>{},dpi=smallDpi()){
- if(!smallRule(r)||!['white','black'].includes(cut))throw Error('Некорректное правило раскладки или цвет линий');
+ if(!smallRule(r)||!normalizeCutColor(cut))throw Error('Некорректное правило раскладки или цвет линий');
  const {article,source,hash}=o,engine=smallScriptUrl(),k=smallCacheKey(c,article,cut,dpi,r);
  guard();
  progress('Проверяем базу готовых листов…');
@@ -1595,7 +1598,7 @@ async function smallPrepareOriginal(c,o,r,cut,guard,progress=()=>{},dpi=smallDpi
 }
 async function smallPrepareOne(c,g,cut,dpi){
  const o=await smallGetOriginal(c,g),guard=()=>{if(!smallCurrent(c,g)||smallDpi()!==dpi)throw Error('Очередь или DPI изменились при подготовке')};
- return smallPrepareOriginal(c,o,g.items[0].r,cut,guard,undefined,dpi);
+ return smallPrepareOriginal(c,o,g.items[0].r,articleCut(o.meta),guard,undefined,dpi);
 }
 function smallSay(c,msg){smallMessageClient=c;smallMessage=msg;if(smallPanel&&c===viewClient)smallPanel.status.textContent=msg}
 
@@ -1627,7 +1630,7 @@ async function smallAutoTick(){
   smallAutoNote(c,'Проверяем сохранённые листы · '+groups.length+' партий…');
   for(const g of groups){
    if(!smallAutoContext(c,cut,dpi)||smallRun||smallTestDialog||busy)return;
-   const l=g.items[0],article=l.p.offer_id,k=smallCacheKey(c,article,cut,dpi,l.r);
+   const l=g.items[0],article=l.p.offer_id,k=smallCacheKey(c,article,articleCut(l.m),dpi,l.r);
    if(seen.has(k))continue;seen.add(k);
    const fk=smallAutoFailureKey(c,g,cut,dpi);
    try{
@@ -1668,7 +1671,7 @@ async function smallRunGroups(c,groups,cut,automatic=false){
 async function smallOpen(c,g,cut){
  const dpi=smallDpi();try{
   if(smallRun||!fresh(c)||cut!==smallCut(c)||!smallCurrent(c,g))throw Error('Обновите заказы и выберите актуальную партию');
-  const {article,hash}=await smallGetOriginal(c,g),v=await smallCacheRead(smallCacheKey(c,article,cut,dpi,g.items[0].r));
+  const {article,hash,meta}=await smallGetOriginal(c,g),actualCut=articleCut(meta),v=await smallCacheRead(smallCacheKey(c,article,actualCut,dpi,g.items[0].r));
   if(!smallValidCache(v,hash,smallScriptUrl())||await originalHash(v.blob)!==v.sheetSha)throw Error('Лист отсутствует или устарел. Подготовьте его заново.');
   await smallCheckPng(v.blob,dpi);if(!fresh(c)||cut!==smallCut(c)||smallDpi()!==dpi||!smallCurrent(c,g))throw Error('Очередь или DPI изменились');
   const dlg=E('dialog','',document.body);dlg.style='width:min(92vw,720px);max-height:85vh;overflow:auto;background:#20232e;color:#eef0fa;border:1px solid #555;border-radius:12px;padding:16px';
@@ -1676,7 +1679,7 @@ async function smallOpen(c,g,cut){
   B(dlg,'Закрыть',()=>{if(!serverBusy)dlg.close()});E('h3','Готовый лист А4 · '+article+' · '+dpi+' DPI',dlg);
   E('p',g.units+' комплектов · '+g.pieces+' наклеек · '+g.sheets+' копий одного листа',dlg);
   const im=E('img','',dlg);im.src=url;im.style='width:100%;max-height:420px;object-fit:contain;background:white';
-  const printName='FBS_'+article.replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,'_')+'_A4_копий-'+g.sheets+'_'+cut+'_'+dpi+'dpi.png';
+  const printName='FBS_'+article.replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,'_')+'_A4_копий-'+g.sheets+'_'+actualCut+'_'+dpi+'dpi.png';
   const printFile=new File([v.blob],printName,{type:'image/png'});
   const send=B(dlg,'Отправить в Epson · '+g.sheets+' копий',async()=>{
    try{
@@ -1729,7 +1732,7 @@ async function smallOpen(c,g,cut){
   dlg.addEventListener('cancel',e=>{if(serverBusy)e.preventDefault()});
 
   const b=B(dlg,'Скачать PNG · '+g.sheets+' копий',async()=>{
-   try{b.disabled=true;if(!fresh(c)||cut!==smallCut(c)||smallDpi()!==dpi||!smallCurrent(c,g))throw Error('Очередь изменилась. Откройте актуальный лист.');const now=await smallGetOriginal(c,g);if(now.hash!==hash||!fresh(c)||cut!==smallCut(c)||smallDpi()!==dpi||!smallCurrent(c,g)||!dlg.open)throw Error('Оригинал или очередь изменились');const a=E('a','');a.href=url;a.download='FBS_'+article.replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,'_')+'_A4_копий-'+g.sheets+'_'+cut+'_'+dpi+'dpi.png';a.click()}catch(e){msg.textContent=e.message}finally{b.disabled=false}
+   try{b.disabled=true;if(!fresh(c)||cut!==smallCut(c)||smallDpi()!==dpi||!smallCurrent(c,g))throw Error('Очередь изменилась. Откройте актуальный лист.');const now=await smallGetOriginal(c,g);if(now.hash!==hash||!fresh(c)||cut!==smallCut(c)||smallDpi()!==dpi||!smallCurrent(c,g)||!dlg.open)throw Error('Оригинал или очередь изменились');const a=E('a','');a.href=url;a.download='FBS_'+article.replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,'_')+'_A4_копий-'+g.sheets+'_'+actualCut+'_'+dpi+'dpi.png';a.click()}catch(e){msg.textContent=e.message}finally{b.disabled=false}
   });
   const msg=E('p','Печать вручную. В программе принтера укажите '+g.sheets+' копий.',dlg);
   E('h4','Распределение по отправлениям',dlg);
@@ -1993,8 +1996,7 @@ function showSmallQueue(){
  const primary=E('div','',ui.body);primary.style='display:grid;gap:8px;margin:12px 0';
  const settings=E('details','',ui.body);settings.style='margin:10px 0;padding:10px;border:1px solid #485164;border-radius:12px';E('summary','Настройки и диагностика · '+dpi+' DPI',settings);
  const controls=E('div','',settings);controls.className='fbsActions';
- const select=E('select','',controls);E('option','Выберите линии реза',select).value='';E('option','Белые линии',select).value='white';E('option','Чёрные линии',select).value='black';select.value=cut;select.disabled=!!smallRun;
- select.onchange=()=>{try{localStorage.setItem(smallCutKey(c),select.value);scheduleAutoBackup();smallSay(c,'');showSmallQueue()}catch(e){smallSay(c,e.message)}};
+ E('small','Линии реза: белые по умолчанию. Индивидуальный цвет — в базе оригиналов.',controls);
  const start=B(controls,'Подготовить повторяющиеся листы',()=>smallRunGroups(c,groups,cut));start.disabled=!!smallRun||!cut||!groups.length;
  const batchPrint=B(primary,'Подготовить и отправить в Epson',async()=>{
   try{const saved=await epsonPartyRead(c);if(saved){openLibraryPrint(c,saved.items,saved.orderLines,()=>show(),true,saved);return}}catch(e){smallSay(c,'Не удалось прочитать очередь: '+e.message);return}
@@ -2071,11 +2073,11 @@ function showSmallQueue(){
   const open=B(actions,'Открыть готовый лист',()=>smallOpen(c,g,cut));open.disabled=true;
   const mark=B(actions,'Отметить партию напечатанной',async()=>{mark.disabled=true;try{await markGroupPrinted(c,g,true)}finally{if(mark.isConnected)mark.disabled=!!smallRun}});mark.disabled=!!smallRun;
   const detail=E('details','',row);E('summary','Отправления: '+new Set(g.items.map(x=>x.post.posting_number)).size,detail);for(const x of g.items)E('small',x.post.posting_number+' · '+x.left+' компл. · '+x.plan.sheets+' листов',detail);
-  if(cut)smallCacheRead(smallCacheKey(c,article,cut,dpi,l.r)).then(async v=>{
+  if(cut)smallCacheRead(smallCacheKey(c,article,articleCut(l.m),dpi,l.r)).then(async v=>{
    if(!tag.isConnected||c!==viewClient||cut!==smallCut(c)||dpi!==smallDpi())return;
    let hash=await printSourceHash(l.m);if(!hash&&v){const source=await dbRead('images',key(c,article));if(source)hash=await printSourceHash(l.m,await originalHash(source))}
    if(!tag.isConnected||c!==viewClient||cut!==smallCut(c)||dpi!==smallDpi())return;
-   const ready=smallValidCache(v,hash,smallScriptUrl());tag.textContent=ready?'Лист сохранён · '+dpi+' DPI · '+(cut==='white'?'белые':'чёрные')+' линии':'Лист ещё не подготовлен';open.disabled=!ready||!!smallRun;
+   const ready=smallValidCache(v,hash,smallScriptUrl());tag.textContent=ready?'Лист сохранён · '+dpi+' DPI · '+cutLabel(articleCut(l.m))+' линия':'Лист ещё не подготовлен';open.disabled=!ready||!!smallRun;
    if(ready)prepare.textContent='Проверить / использовать лист';
   }).catch(e=>{if(tag.isConnected)tag.textContent='Не удалось проверить лист: '+e.message});
  }
@@ -2509,8 +2511,8 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
   if(!qty.hidden)E('small','Количество комплектов / товаров',d);
   const dpi=restored?.dpi||smallDpi();E('small','Разрешение FBS: '+dpi+' DPI. Настраивается в разделе «Заказы».',d);
   const cut=E('select','',d);cut.setAttribute('aria-label','Линии реза');
-  for(const [v,t] of [['','Выберите линии реза'],['white','Белые линии реза'],['black','Чёрные линии реза']])E('option',t,cut).value=v;
-  cut.value=restored?.cut||smallCut(c);cut.hidden=!items.some(x=>smallLayoutRule(x.r));
+  for(const [v,t] of [['auto','По настройкам артикулов'],['white','Все белые линии (только эта партия)'],['black','Все чёрные линии (только эта партия)']])E('option',t,cut).value=v;
+   cut.value=restored?.cut||'auto';cut.hidden=!items.some(x=>smallLayoutRule(x.r));
   const plan=E('p','',d),status=E('p','',d);status.setAttribute('role','status');
   const controls=E('div','',d);controls.className='fbsActions';
   let working=false,closed=false,complete=false,job=null,rows=[],bytes=0,shared=new Set(),downloaded=new Set();
@@ -2890,10 +2892,10 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
      const progress=msg=>{guard();status.textContent='Лист '+(index+1)+' / '+v.total+' · '+msg};
      if(smallRule(x.r)){
       // Full packs use one verified cached layout, including later orders for this article.
-       const {saved}=await smallPrepareOriginal(c,original,x.r,cut.value,guard,progress,dpi);
+       const {saved}=await smallPrepareOriginal(c,original,x.r,articleCut(original.meta,cut.value),guard,progress,dpi);
        const blob=saved.blob;
        if(queueOnly)await add(blob,1,p.sheets);else for(let page=1;page<=p.sheets;page++)await add(blob,page);
-     }else await window.stickerRenderFbs(await correctedPrintSource(original.source,original.meta),x.r,p.pieces,add,{dpi,progress,...(smallLayoutRule(x.r)?{cut:cut.value}:{})});
+     }else await window.stickerRenderFbs(await correctedPrintSource(original.source,original.meta),x.r,p.pieces,add,{dpi,progress,...(smallLayoutRule(x.r)?{cut:articleCut(original.meta,cut.value)}:{})});
     }
     guard();if(rows.length!==v.total)throw Error('Количество сформированных листов не совпало с расчётом');
     job={id:Date.now()+'-'+Math.random().toString(36).slice(2),at:Date.now(),title,articles:v.a.map(x=>({article:x.m.article,quantity:x.q})),sheets:rows.length,dpi,printed:false,shared:0,downloaded:0};if(queueOnly)await saveParty();guard();complete=true;
@@ -2986,7 +2988,7 @@ async function libraryThumbnail(blob){
 }
 function libraryDownload(blob,filename){const url=URL.createObjectURL(blob),a=E('a','');a.href=url;a.download=filename||'original.png';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)}
 async function libraryReady(m,rules=readRules(m.client)){
- const c=m.client,cut=smallCut(c),dpi=smallDpi(),r=rules[categoryKey(m.category||'')];
+ const c=m.client,cut=articleCut(m),dpi=smallDpi(),r=rules[categoryKey(m.category||'')];
  if(!validRule(r))return 'Нет правила печати';
  if(!smallRule(r))return 'Правило сохранено · PNG по запросу';
  if(!cut)return 'Выберите линии реза';
@@ -3538,7 +3540,8 @@ async function openLibraryOriginal(c,initial,onChange){
  const categoryButton=B(dlg,'Изменить категорию печати',changeCategory);categoryButton.disabled=true;
  const colorInfo=E('small','Цветокоррекция: выключена',dlg);
  const colorButton=B(dlg,'Настройки цвета для печати',changeColor);colorButton.disabled=true;
- const cropInfo=E('small','Обрезка: не задана',dlg);
+ const cutInfo=E('small','Линия реза: белая',dlg),cutButton=B(dlg,'Цвет линии реза',changeCut);cutButton.disabled=true;
+  const cropInfo=E('small','Обрезка: не задана',dlg);
  const cropButton=B(dlg,'Обрезать оригинал для печати',changeCrop);cropButton.disabled=true;
  const verify=B(dlg,'Проверить файл в резервной копии',verifyCopy);verify.disabled=true;
  const historyBox=E('details','',dlg);historyBox.className='fbsLibraryReplace';E('summary','Предыдущие версии оригинала',historyBox);
@@ -3557,7 +3560,7 @@ async function openLibraryOriginal(c,initial,onChange){
  const guard=()=>{if(!live())throw Error('Магазин изменился или окно закрыто')};
  dlg.addEventListener('cancel',e=>{if(working)e.preventDefault()});
  dlg.addEventListener('close',()=>{closed=true;if(url)URL.revokeObjectURL(url);if(newUrl)URL.revokeObjectURL(newUrl);dlg.remove()},{once:true});
- function lock(on){working=on;close.disabled=on;picker.disabled=on||!blob;download.disabled=on||!blob;verify.disabled=on||!blob;replace.disabled=on||!blob||!selected;oldDownload.disabled=on;colorButton.disabled=on||!blob;cropButton.disabled=on||!blob;categoryButton.disabled=on||!blob}
+ function lock(on){working=on;close.disabled=on;picker.disabled=on||!blob;download.disabled=on||!blob;verify.disabled=on||!blob;replace.disabled=on||!blob||!selected;oldDownload.disabled=on;colorButton.disabled=on||!blob;cropButton.disabled=on||!blob;categoryButton.disabled=on||!blob;cutButton.disabled=on||!blob}
  async function load(){
   lock(true);
   try{
@@ -3568,7 +3571,8 @@ async function openLibraryOriginal(c,initial,onChange){
    metaInfo.textContent='Артикул: '+m.article+' · '+(m.category||'Без категории')+' · '+m.filename+' · '+librarySize(blob.size)+' · Добавлен: '+time(m.created)+(m.updated?' · Изменён: '+time(m.updated):'');
    categoryInfo.textContent='Категория печати: '+(m.category||'Не назначена')+' · '+categoryPrintDescription(readRules(c)[categoryKey(m.category||'')]);
    colorInfo.textContent=printColorSignature(m.printColor)?'Цветокоррекция: применяется при печати':normalizePrintColor(m.printColor).enabled?'Цветокоррекция: включена, значения нейтральные':'Цветокоррекция: выключена';
-   const crop=normalizePrintCrop(m.printCrop);cropInfo.textContent=crop?'Обрезка: '+(crop.w-crop.left-crop.right)+' × '+(crop.h-crop.top-crop.bottom)+' px · исходник сохранён':'Обрезка: не задана';
+   cutInfo.textContent='Линия реза: '+cutLabel(articleCut(m))+(normalizeCutColor(m.printCut)?' · индивидуальная':' · стандарт');
+    const crop=normalizePrintCrop(m.printCrop);cropInfo.textContent=crop?'Обрезка: '+(crop.w-crop.left-crop.right)+' × '+(crop.h-crop.top-crop.bottom)+' px · исходник сохранён':'Обрезка: не задана';
    status.textContent='✓ Оригинал сохранён, контрольная сумма проверена';const versions=(m.previousOriginals||[m.previousOriginal]).filter(Boolean);historyBox.hidden=!versions.length;historyPick.replaceChildren();for(const p of versions)E('option',time(p.at)+' · '+p.filename,historyPick).value=p.sha256;
    try{printInfo.textContent=await libraryReady(m)}catch(e){printInfo.textContent='Проверка PNG: '+e.message}guard();
   }catch(e){if(live()){status.textContent=e.message;blob=null}}finally{lock(false)}
@@ -3597,7 +3601,21 @@ async function openLibraryOriginal(c,initial,onChange){
   }catch(e){if(live())status.textContent='Цветокоррекция: '+e.message}
   finally{lock(false);smallAutoSchedule()}
  }
- async function changeCrop(){
+ async function changeCut(){
+   if(working||!blob||!live())return;lock(true);
+   try{
+    const choice=await new Promise(resolve=>{
+     const d=E('dialog','',document.body);d.className='fbsLibraryDialog';E('h3','Линия реза · '+m.article,d);
+     const sel=E('select','',d);for(const [v,t] of [['','Стандарт — белая'],['white','Белая'],['black','Чёрная'],['custom','Другой цвет']])E('option',t,sel).value=v;
+     const current=normalizeCutColor(m.printCut);sel.value=current.startsWith('#')?'custom':current;
+     const p=E('input','',d);p.type='color';p.value=current.startsWith('#')?current:'#ff0000';p.hidden=sel.value!=='custom';sel.onchange=()=>{p.hidden=sel.value!=='custom'};
+     let result=null;B(d,'Сохранить',()=>{result=sel.value==='custom'?normalizeCutColor(p.value):sel.value;d.close()});B(d,'Отмена',()=>d.close());d.addEventListener('close',()=>{d.remove();resolve(result)},{once:true});d.showModal();
+    });guard();if(choice===null)return;
+    const result=await saveArticlePrintSettings(c,m,{printCut:choice},guard);guard();m=result.meta;await refreshRegistry(c);show();onChange();await load();
+    if(live()&&result.changed){status.textContent='✓ Цвет линии реза сохранён. Новые листы будут сформированы с этим цветом.';backupStatus.textContent=result.backed?'✓ Настройки сохранены в резервной копии':'Настройки пока только в браузере. Дополните резервную копию.'}
+   }catch(e){if(live())status.textContent=e.message}finally{lock(false);smallAutoSchedule()}
+  }
+  async function changeCrop(){
   if(working||!blob||!live())return;lock(true);
   try{
    const edit=await editPrintCrop(blob,m.printCrop,'Обрезка · '+m.article);guard();if(edit===null)return;
