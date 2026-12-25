@@ -10,7 +10,7 @@ function extract(name){
  return lines.slice(0,end+1).join('\n');
 }
 function runTests(src){
- const names=['epsonPartInfo','epsonPartGroups','epsonPartComplete','epsonAcceptedTargets','recoveryAllocation','recoveryRows','validatePartyRows','lineKey','isEpsonDuplicate','epsonPendingRows','epsonPartyProgress','epsonProgressText','epsonPartyDiagnostic','validateEpsonReply','buildSmallBatch','pendingLines'];
+ const names=['epsonPartInfo','epsonPartGroups','epsonPartComplete','epsonAcceptedTargets','recoveryAllocation','recoveryRows','validatePartyRows','lineKey','isEpsonDuplicate','epsonPendingRows','epsonPartyProgress','epsonProgressText','epsonPartyDiagnostic','epsonTransferInfo','epsonTransient','epsonRecoveryAction','validateEpsonReply','buildSmallBatch','pendingLines'];
  class MockBlob{constructor(){this.type='image/png';this.size=10}}
  const plan=(q,r)=>Number.isSafeInteger(q)&&q>=0&&r?.pack&&r.perSheet?{pieces:q*r.pack,sheets:Math.ceil(q*r.pack/r.perSheet)}:null;
  const api=new Function('planLine','smallRuleKey','Blob','smallLayoutRule','smallRule','printTransformSignature',names.map(extract).join('\n')+'\nreturn {'+names.join(',')+'}')(plan,JSON.stringify,MockBlob,r=>r?.sheet==='A4',r=>r.pack%r.perSheet===0,()=> '');
@@ -79,6 +79,20 @@ function runTests(src){
  ok('diagnostic links request and order',report.jobs[0].requestId==='reqA'&&report.orders[0].posting==='pA'&&report.counts.pending===18);
  ok('diagnostic excludes secrets and blobs',!JSON.stringify(report).includes('SENSITIVE')&&!JSON.stringify(report).includes('"blob"')&&report.readOnly===true);
  ok('diagnostic progress text includes independent pending count',api.epsonProgressText(p1).includes('можно отправить 18'));
+ const transfer=api.epsonTransferInfo('upload','network',{loaded:300000,total:900000,uploaded:false,elapsedMs:2400,at:123,password:'SECRET'});
+ ok('partial upload telemetry preserves bytes and time',transfer.loaded===300000&&transfer.total===900000&&transfer.elapsedMs===2400&&transfer.at===123&&!transfer.uploaded);
+ ok('transfer excludes credentials and unrecognized free text',!JSON.stringify(transfer).includes('SECRET')&&api.epsonTransferInfo('response','http',{},503,'token=SECRET').workerCode===null);
+ ok('timeout after complete upload still unconfirmed',api.epsonTransferInfo('upload','timeout',{loaded:900000,total:900000,uploaded:true}).reason==='timeout');
+ ok('network interruption recoverable',api.epsonTransient({transferReason:'network'}));
+ ok('server timeout recoverable',api.epsonTransient({httpStatus:504}));
+ ok('duplicate and authorization not transient',!api.epsonTransient({httpStatus:409})&&!api.epsonTransient({httpStatus:401}));
+ ok('confirmed original request can continue queue',api.epsonRecoveryAction('accepted',200)==='accepted');
+ ok('missing status must hold, not resend',api.epsonRecoveryAction('uncertain',404)==='hold');
+ ok('pending status must hold, not resend',api.epsonRecoveryAction('uncertain',200)==='hold');
+ ok('authorization stops recovery',api.epsonRecoveryAction(null,401)==='auth');
+ ok('offline and 503 wait, not resend',api.epsonRecoveryAction(null,null)==='wait'&&api.epsonRecoveryAction(null,503)==='wait');
+ const enriched=api.epsonPartyDiagnostic({id:'saved',dpi:400,rows:savedRows,orderLines:[orderA,orderB]},[{...ja,lastTransfer:{...transfer,secret:'SECRET'},lastRecovery:{action:'hold',httpStatus:404,attempt:3,at:123,secret:'SECRET'}}],{});
+ ok('export retains transfer and reconciliation without secrets',enriched.jobs[0].lastTransfer.loaded===300000&&enriched.jobs[0].lastRecovery.httpStatus===404&&!JSON.stringify(enriched).includes('SECRET'));
  return tests;
 }
 const results=runTests(src);for(const n of results)console.log('PASS '+n);console.log(results.length+' / '+results.length+' checks passed');
