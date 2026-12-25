@@ -361,7 +361,7 @@ function validateBackupEntries(entries){
  const seen=new Set();
  for(const m of entries){
   if(!m||typeof m.client!=='string'||!m.client||typeof m.article!=='string'||!m.article||m.key!==key(m.client,m.article)||seen.has(m.key)||!Number.isSafeInteger(m.size)||m.size<1||typeof m.mime!=='string'||!m.mime.startsWith('image/')||typeof m.sha256!=='string'||!/^[a-f0-9]{64}$/.test(m.sha256)||![legacyBackupName(m),packedBackupName(m)].includes(m.file)||typeof m.category!=='string'||typeof m.filename!=='string')throw Error('Некорректная запись оригинала в копии');
-  normalizePrintCrop(m.printCrop);seen.add(m.key);
+  normalizePrintCrop(m.printCrop);if(m.printCut!=null&&m.printCut!==''&&!normalizeCutColor(m.printCut))throw Error('Некорректный цвет линии реза в копии');seen.add(m.key);
  }
  return entries;
 }
@@ -1769,7 +1769,7 @@ async function smallTestOpen(){
  const recent=addField(dlg,'Недавние сохранённые оригиналы','select',[['','Выберите товар или введите артикул ниже']]);
  const article=addField(dlg,'Артикул');article.type='text';article.placeholder='Точный артикул из Ozon';
  const qty=addField(dlg,'Количество комплектов');qty.type='number';qty.min='1';qty.max='999';qty.step='1';qty.value='1';
- const cut=addField(dlg,'Линии реза','select',[['white','Белые линии'],['black','Чёрные линии']]);cut.value=smallCut(c)||'white';
+ const cut=addField(dlg,'Линии реза','select',[['auto','По настройкам артикулов'],['white','Все белые'],['black','Все чёрные']]);cut.value='auto';
  const formFields=[recent,article,qty,cut];
  for(const field of formFields){field.style='box-sizing:border-box;width:100%;max-width:100%;min-width:0';field.parentElement.style='display:flex;flex-direction:column;align-items:stretch;gap:4px;width:100%;box-sizing:border-box;margin:8px 0'}
  const status=E('p','Загружаем список сохранённых оригиналов…',dlg);status.setAttribute('role','status');
@@ -1784,8 +1784,8 @@ async function smallTestOpen(){
   if(smallTestBusy||smallRun)return;reset();lock(true);
   try{
    guard();const a=article.value.trim();if(!a)throw Error('Введите артикул');
-   const color=cut.value;status.textContent='Проверка: ищем оригинал по артикулу…';
-   const o=await smallReadOriginal(c,a);guard();info.textContent=(o.meta.name||a)+' · '+o.meta.filename+' · '+(o.source.size/1048576).toFixed(2)+' МБ · '+(o.meta.category||'без категории');
+   status.textContent='Проверка: ищем оригинал по артикулу…';
+   const o=await smallReadOriginal(c,a);guard();const color=articleCut(o.meta,cut.value);info.textContent=(o.meta.name||a)+' · '+o.meta.filename+' · '+(o.source.size/1048576).toFixed(2)+' МБ · '+(o.meta.category||'без категории');
    status.textContent='Проверка: читаем правила категории…';
    const r=smallTestRule(c,o.meta),p=smallTestPlan(qty.value,r);const ruleSnapshot=JSON.stringify(r);
    plan.textContent=p.units+' компл. = '+p.pieces+' наклеек = '+p.sheets+' листов А4 (по '+r.perSheet+' наклеек).';
@@ -1843,7 +1843,7 @@ async function smallMultiOpen(){
  const count=E('p','Загружаем оригиналы…',dlg);
  const fields=E('div','',dlg);
  const add=B(dlg,'+ Добавить товар',()=>{if(rows.length<10){addRow();invalidate()}});
- const cut=addField(dlg,'Линии реза','select',[['white','Белые линии'],['black','Чёрные линии']]);cut.value=smallCut(c)||'white';styleField(cut);
+ const cut=addField(dlg,'Линии реза','select',[['auto','По настройкам артикулов'],['white','Все белые'],['black','Все чёрные']]);cut.value='auto';styleField(cut);
  const status=E('p','',dlg);status.setAttribute('role','status');
  const total=E('p','',dlg);total.style='font-weight:bold';
  const run=B(dlg,'Запустить тестовый заказ',runTest);
@@ -1887,7 +1887,7 @@ async function smallMultiOpen(){
   if(smallTestBusy||smallRun||loading)return;
   invalidate();lock(true);
   try{
-   guard();const color=cut.value,inputs=rows.map(x=>({article:x.article.value.trim(),qty:x.qty.value})),validated=[],byArticle=new Map();let invalid=0;
+   guard();const override=cut.value,inputs=rows.map(x=>({article:x.article.value.trim(),qty:x.qty.value})),validated=[],byArticle=new Map();let invalid=0;
    for(const [idx,x] of inputs.entries()){
     try{
      if(!x.article)throw Error('Введите артикул');
@@ -1909,7 +1909,7 @@ async function smallMultiOpen(){
     try{
      const o=await smallTimed('Чтение оригинала',()=>smallReadOriginal(c,a));guard();
      if(o.hash!==meta.hash||JSON.stringify(smallTestRule(c,o.meta))!==ruleSnapshot)throw Error('Оригинал или правило изменились');
-     const p=await smallPrepareOriginal(c,o,r,color,guard,msg=>{guard();message.textContent=msg;status.textContent='Артикул '+(idx+1)+' из '+groups.length+': '+msg},dpi);
+     const color=articleCut(o.meta,override);const p=await smallPrepareOriginal(c,o,r,color,guard,msg=>{guard();message.textContent=msg;status.textContent='Артикул '+(idx+1)+' из '+groups.length+': '+msg},dpi);
      const now=await smallTimed('Проверка оригинала',()=>smallReadOriginal(c,a));guard();
      if(now.hash!==meta.hash||JSON.stringify(smallTestRule(c,now.meta))!==ruleSnapshot)throw Error('Оригинал или правило изменились');
      await smallCheckPng(p.saved.blob,dpi);guard();
@@ -2879,7 +2879,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
       const extra=rows.some(r=>r.blob===blob)?0:blob.size;
       if(!Number.isSafeInteger(copies)||copies<1||rows.length+copies>200||bytes+extra>1024*1024*1024)throw Error('Предел партии: 200 листов или 1 ГиБ уникальных PNG. Разделите партию.');
       bytes+=extra;const id=index+1,name=String(x.m.article).replace(/[^a-zA-Z0-9_-]/g,'_')+'_'+id+'.png',url=URL.createObjectURL(blob);
-      const box=E('div','',output);box.className='fbsLine';E('p',x.m.article+' · '+(copies>1?'Один эскиз · '+copies+' копий':'Лист '+page)+' · '+x.r.sheet+' · '+dpi+' DPI · '+librarySize(blob.size),box);
+      const box=E('div','',output);box.className='fbsLine';E('p',x.m.article+(smallLayoutRule(x.r)?' · линия: '+cutLabel(articleCut(original.meta,cut.value)):'')+' · '+(copies>1?'Один эскиз · '+copies+' копий':'Лист '+page)+' · '+x.r.sheet+' · '+dpi+' DPI · '+librarySize(blob.size),box);
       const im=E('img','',box);im.src=url;im.loading='lazy';im.alt='Лист '+id;im.style='width:100%;max-height:420px;object-fit:contain;background:white';
       const actions=E('div','',box);actions.className='fbsActions';
       const row={id,name,blob,url,sheet:x.r.sheet,article:x.m.article};
@@ -3011,7 +3011,7 @@ function originalReplacePendingSplit(article,lines,journal,st){
 async function saveArticlePrintSettings(c,m,settings,guard){
  const k=key(c,m.article);
  if(libraryWriting||bindingOriginals.has(k)||smallRun||smallTestDialog||libraryPrintDialog)throw Error('Закройте текущую подготовку или отправку листов');
- const next={...m,...settings,printColor:normalizePrintColor(settings.printColor??m.printColor),printCrop:normalizePrintCrop(Object.prototype.hasOwnProperty.call(settings,'printCrop')?settings.printCrop:m.printCrop)};
+ const next={...m,...settings,printCut:normalizeCutColor(settings.printCut??m.printCut),printColor:normalizePrintColor(settings.printColor??m.printColor),printCrop:normalizePrintCrop(Object.prototype.hasOwnProperty.call(settings,'printCrop')?settings.printCrop:m.printCrop)};
  const categoryChanged=next.category!==m.category;
  if(categoryChanged&&!printCategories(c).includes(next.category))throw Error('Категория больше недоступна');
  if(printSettingsKey(m)===printSettingsKey(next))return {meta:m,changed:false};
