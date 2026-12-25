@@ -1287,6 +1287,10 @@ function confirmEpsonSheets(c,j){
  return 'Отмечено напечатанным.';
 }
 function isEpsonDuplicate(response,data){return Number(response?.status)===409&&data?.code==='DUPLICATE_PRINT'}
+function epsonPendingRows(rows,accepted,uncertain){
+ const blockedArticles=new Set(rows.filter(r=>uncertain.has(r.id)).map(r=>r.article));
+ return {blockedArticles,pending:rows.filter(r=>!accepted.has(r.id)&&!uncertain.has(r.id)&&!blockedArticles.has(r.article))};
+}
 function validateEpsonReply(response,data,printer,real=true,requestId,copies){
  if(real&&isEpsonDuplicate(response,data)){const err=Error('Worker обнаружил возможный дубль (409 DUPLICATE_PRINT). Требуется сверка прежнего задания.');err.code='DUPLICATE_PRINT';throw err}
  if(!response.ok||data?.status!==(real?'submitted':'preview')||String(data?.printer)!==String(printer)||
@@ -2567,8 +2571,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
       }cloudUncertain.clear();reconcileParty()}catch(e){status.textContent=e.message;return}
     }
    }
-   const blockedArticles=new Set(rows.filter(r=>cloudUncertain.has(r.id)).map(r=>r.article));
-    let pending=rows.filter(r=>!cloudAccepted.has(r.id)&&!cloudUncertain.has(r.id)&&!blockedArticles.has(r.article));
+   let {blockedArticles,pending}=epsonPendingRows(rows,cloudAccepted,cloudUncertain);
    let deferredArticles=[];
    if(!pending.length){status.textContent=cloudUncertain.size?'Остались задания с неизвестным статусом. Нажмите продолжить для проверки или повторной отправки.':'Все листы уже приняты Epson.';if(!cloudUncertain.size)await finishParty();return}
    const types=[...new Set(items.map(epsonItemKind))];if(types.length>1){status.textContent='Разные типы товаров: отправьте их отдельными партиями.';return}
