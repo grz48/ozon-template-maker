@@ -1353,7 +1353,7 @@ async function epsonUploadWithResume(form,password,meter,info,onUploaded,guard){
  function err(msg,reason='network',httpStatus=null){const e=Error(msg);e.transferReason=reason;e.httpStatus=httpStatus;e.transfer={loaded,total:file.size,uploaded:loaded===file.size,elapsedMs:Date.now()-started};return e}
  async function pause(attempt){guard();for(let i=0;i<60&&navigator.onLine===false;i++){info.textContent='Нет сети · сохранённые части не потеряны';await new Promise(ok=>setTimeout(ok,1000));guard()}if(navigator.onLine===false)throw err('Интернет не восстановился');if(attempt)await new Promise(ok=>setTimeout(ok,Math.min(5000,attempt*1000)));guard()}
  async function call(action,method='GET',body,index){
-  guard();const u=new URL(root+action);u.searchParams.set('requestId',id);if(index!==undefined)u.searchParams.set('index',String(index));
+  guard();const u=action==='capabilities'?new URL('https://ozon-epson-print.purgenpurga.workers.dev/api/ozon/status?uploadCapabilities=1'):new URL(root+action);if(action!=='capabilities')u.searchParams.set('requestId',id);if(index!==undefined)u.searchParams.set('index',String(index));
   let r;try{r=await fetch(u,{method,headers:{...headers,...(body===undefined?{}:{'Content-Type':typeof body==='string'?'application/json':'application/octet-stream'})},body,redirect:'error',cache:'no-store',signal:AbortSignal.timeout(action==='commit'?120000:30000)})}catch(e){throw err('Связь с Worker прервана',e.name==='TimeoutError'?'timeout':'network')}
   let data;try{data=await r.json()}catch{data=null}
   return {r,data};
@@ -1361,7 +1361,7 @@ async function epsonUploadWithResume(form,password,meter,info,onUploaded,guard){
  async function safe(action,method,body,index){let last;for(let attempt=0;attempt<5;attempt++){await pause(attempt);try{const result=await call(action,method,body,index);if(![408,429,500,502,503,504].includes(result.r.status))return result;last=err('Worker HTTP '+result.r.status,'http',result.r.status)}catch(e){last=e}}throw last||err('Worker недоступен')}
  const cap=await safe('capabilities');
  if(cap.r.status===401)return {ok:false,status:401,text:async()=>'Login required'};
- if(cap.r.status===404||cap.r.ok&&cap.data?.protocol==='ozon-resume-v1'&&cap.data.enabled===false)return epsonUpload(form,password,meter,info,onUploaded);
+ if(cap.r.status===400&&cap.data?.error==='Invalid requestId'||cap.r.ok&&cap.data?.protocol==='ozon-resume-v1'&&cap.data.enabled===false)return epsonUpload(form,password,meter,info,onUploaded);
  if(!cap.r.ok||cap.data?.protocol!=='ozon-resume-v1'||cap.data.enabled!==true||cap.data.chunkSize!==chunkSize||file.size>cap.data.maxSize)throw err('Worker не подтвердил протокол докачки','http',cap.r.status);
  const manifest={requestId:id,size:file.size,sha256:await originalHash(file),mime:file.type,productKind:form.get('productKind'),targetPrinter:form.get('targetPrinter'),copies:Number(form.get('copies')),postingNumber:form.get('postingNumber'),offerId:form.get('offerId'),dryRun:dry};
  const verify=({r,data})=>{if(r.status===401)throw err('Пароль Worker отклонён','http',401);if(!data||data.protocol!=='ozon-resume-v1'||data.requestId!==id||data.size!==file.size||data.sha256!==manifest.sha256||data.chunkSize!==chunkSize)throw err('Worker не подтвердил сессию загрузки','http',r.status);return data};
