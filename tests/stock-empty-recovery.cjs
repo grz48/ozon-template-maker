@@ -16,7 +16,7 @@ const catalogApi=async(path,b)=>{
  if(path==='/v2/products/stocks'){writes++;warehouseRows=[{warehouse_id:10,offer_id:'a',product_id:123,free_stock:4,present:4,reserved:0}];return {result:[{product_id:123,warehouse_id:10,updated:true}]}}
  throw Error(path);
 };
-const p=()=>({article:'a',created:Date.now(),stock:{warehouse:10,qty:4,writePending:true}});
+const p=()=>({newProductInitial:false,article:'a',created:Date.now(),stock:{warehouse:10,qty:4,writePending:true}});
 const apply=e=>ptApplyStock({client:'shop',key:'key'},123,e,{textContent:''},()=>persisted++);
 let checks=0;const check=(x,m)=>{if(!x)throw Error(m);checks++};
 const attempt=async e=>{try{await apply(e);return ''}catch(err){return err.message}};
@@ -28,6 +28,9 @@ aggregate=[];warehouseRows=[{warehouse_id:10,offer_id:'a',product_id:123,free_st
 warehouseRows=[{warehouse_id:10,offer_id:'a',product_id:123,free_stock:0,present:2,reserved:2}];e=p();await apply(e);check(e.stock.done&&e.stock.preserved&&writes===0,'reserve preserved');
 warehouseRows=[];e=p();await attempt(e);Object.assign(e.stock,{onlyIfZero:true,recoveryRetry:true,allowInitial:true,writePending:false,zeroSeen:false,emptySeen:false});await apply(e);check(e.stock.done&&writes===1&&persisted===2,'explicitly approved empty retry rechecks then writes');
 e=p();Object.assign(e.stock,{onlyIfZero:true,allowInitial:true,writePending:false});await apply(e);check(e.stock.preserved&&writes===1,'positive stock appeared after approval');
+warehouseRows=[];e=p();e.newProductInitial=true;await apply(e);check(e.stock.done&&e.stock.autoRetries===1&&writes===2,'new empty automatically retries');
+warehouseRows=[];e=p();e.newProductInitial=true;e.stock.autoRetries=3;await attempt(e);check(writes===2&&!e.stock.done,'retry cap');
+e=p();e.newProductInitial=true;e.stock.accepted=true;await attempt(e);check(writes===2,'accepted never rewrites');
 return checks;
 `;
 return await new Function('return (async()=>{\n'+code+'\n'+mock+'\n})();')();
