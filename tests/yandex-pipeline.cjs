@@ -1,0 +1,17 @@
+const fs=require('node:fs');
+
+async function runTests(source){
+const ybPipeline=new Function(source+"\nreturn ybPipeline")(),wait=ms=>new Promise(r=>setTimeout(r,Math.min(ms,2))),assert=(c,m)=>{if(!c)throw Error(m)};
+let checks=0;const check=(c,m)=>{assert(c,m);checks++};
+const tasks=Array.from({length:14},(_,i)=>({id:i}));let preparing=0,uploading=0,publishing=0,maxReady=0,maxUploads=0,maxLinks=0,maxPrepare=0,overlap=false,firstPublishDone=false,uploadedBeforeFirstLink=0,put=[],pub=[],release;const gate=new Promise(r=>release=r);
+await ybPipeline(tasks,{controller:{limit:3},buffer:4,linkLimit:2,live:()=>true,wait,changed:p=>{maxReady=Math.max(maxReady,p.ready);maxUploads=Math.max(maxUploads,p.uploads);maxLinks=Math.max(maxLinks,p.publishing);if(p.preparing&&p.uploads&&p.publishing)overlap=true},prepare:async x=>{maxPrepare=Math.max(maxPrepare,++preparing);await wait(1);preparing--;return {size:100}},upload:async x=>{uploading++;await wait(1);uploading--;x.uploaded=true;put.push(x.id);if(!firstPublishDone)uploadedBeforeFirstLink++;if(put.length===8)release()},publish:async x=>{publishing++;await gate;firstPublishDone=true;pub.push(x.id);x.publicUrl='https://example.test/'+x.id;publishing--},failed:async(x,e)=>{throw e}});
+check(put.length===14&&new Set(put).size===14,'all uploads once');check(pub.length===14&&new Set(pub).size===14,'all publications once');check(maxPrepare===1,'serial canvas');check(maxReady<=4,'buffer cap');check(maxUploads<=3,'upload cap');check(maxLinks<=2,'link cap');check(overlap,'three stages overlap');check(uploadedBeforeFirstLink>=8,'links never block uploads');
+let prep=0,up=0,links=0;await ybPipeline([{uploaded:true},{publicUrl:'ok'},{}],{controller:{limit:1},buffer:1,linkLimit:1,live:()=>true,wait,changed:()=>{},prepare:async()=>{prep++;return{size:1}},upload:async x=>{up++;x.uploaded=true},publish:async x=>{links++;x.publicUrl='ok'},failed:async(x,e)=>{throw e}});check(prep===1&&up===1&&links===2,'resume skips uploaded and complete');
+let live=true,done=0,prepared=0;await ybPipeline(Array.from({length:20},()=>({})),{controller:{limit:1},buffer:2,linkLimit:1,live:()=>live,wait,changed:()=>{},prepare:async()=>{prepared++;await wait(1);return{size:1}},upload:async()=>{live=false;await wait(1);done++},publish:async()=>{throw Error('unexpected publish')},failed:async(x,e)=>{throw e}});check(done===1&&prepared<20,'pause drains active only');
+let errors=0,success=0;await ybPipeline([{id:1},{id:2},{id:3}],{controller:{limit:2},buffer:2,linkLimit:1,live:()=>true,wait,changed:()=>{},prepare:async x=>{if(x.id===1)throw Error('bad');return{size:1}},upload:async x=>{if(x.id===2)throw Error('bad upload')},publish:async()=>{success++},failed:async()=>{errors++}});check(errors===2&&success===1,'file errors isolated');
+let threw=false;try{await ybPipeline([{}],{controller:{limit:1},buffer:1,linkLimit:1,live:()=>true,wait,changed:()=>{},prepare:async()=>{throw Error('bad')},upload:async()=>{},publish:async()=>{},failed:async()=>{throw Error('checkpoint failed')}})}catch(e){threw=e.message==='checkpoint failed'}check(threw,'checkpoint fatal propagated');
+return checks;
+}
+
+const html=fs.readFileSync(require('node:path').join(__dirname,'../index.html'),'utf8');
+runTests(html.slice(html.indexOf('async function ybPipeline'),html.indexOf('function ybPut'))).then(n=>console.log(n+' pipeline checks passed')).catch(e=>{console.error(e);process.exitCode=1});
