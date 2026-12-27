@@ -3698,6 +3698,7 @@ async function openLibraryOriginal(c,initial,onChange=()=>{}){
  const status=E('p','Читаем оригинал…',dlg);status.setAttribute('role','status');
  const download=B(dlg,'Скачать оригинал',()=>{if(blob&&live())libraryDownload(blob,m.filename)});download.disabled=true;
  const printInfo=E('p','',dlg),backupStatus=E('p','',dlg);
+ E('small','Изменения применяются к новым раскладкам. Уже сохранённая партия Epson и эскизы истории не заменяются автоматически. Для ещё не отправленных листов используйте подготовку актуальных заказов заново.',dlg);
  const categoryInfo=E('small','Категория печати: —',dlg);
  const categoryButton=B(dlg,'Изменить категорию печати',changeCategory);categoryButton.disabled=true;
  const colorInfo=E('small','Цветокоррекция: выключена',dlg);
