@@ -422,8 +422,8 @@ window.stickerRenderFbs=async function(file,r,count,onPage,options={}){
 
 // Mixed article sets use the same physical grid, paste, cut lines and PNG encoder.
 window.stickerRenderMixedFbs=async function(sources,slots,r,onPage,options={}){
- const c=fbsGrid(r,options.cut||'white');if(!c||r.sheet!=='A4'||!Array.isArray(slots)||!slots.length||slots.length%(c.rows*c.cols)!==0)throw Error('Некорректная раскладка набора');
- const cap=c.rows*c.cols,dpi=validDpi(options.dpi);c.dpi=dpi;
+ const c=fbsGrid(r,options.cut||'white');if(!c||r.sheet!=='A4'||!Array.isArray(slots)||!slots.length||slots.length%r.perSheet!==0||r.perSheet>c.rows*c.cols)throw Error('Некорректная раскладка набора');
+ const cap=r.perSheet,dpi=validDpi(options.dpi);c.dpi=dpi;
  for(let off=0;off<slots.length;off+=cap){
   const [canvas,ctx]=canvasPage(PAGE,dpi),decoded=new Map();let output;
   try{
