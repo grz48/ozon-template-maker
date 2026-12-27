@@ -420,6 +420,23 @@ window.stickerRenderFbs=async function(file,r,count,onPage,options={}){
  }
 };
 
+// Mixed article sets use the same physical grid, paste, cut lines and PNG encoder.
+window.stickerRenderMixedFbs=async function(sources,slots,r,onPage,options={}){
+ const c=fbsGrid(r,options.cut||'white');if(!c||r.sheet!=='A4'||!Array.isArray(slots)||!slots.length||slots.length%r.perSheet!==0||r.perSheet>c.rows*c.cols)throw Error('Некорректная раскладка набора');
+ const cap=r.perSheet,dpi=validDpi(options.dpi);c.dpi=dpi;
+ for(let off=0;off<slots.length;off+=cap){
+  const [canvas,ctx]=canvasPage(PAGE,dpi),decoded=new Map();let output;
+  try{
+   for(let n=0;n<cap;n++){const id=slots[off+n];if(id===null)continue;if(!Number.isInteger(id)||!sources[id])throw Error('Отсутствует оригинал набора');
+    if(!decoded.has(id))decoded.set(id,await loadImage(sources[id]));
+    paste(ctx,decoded.get(id),c,Math.floor(n/c.cols),n%c.cols);
+   }
+   lines(ctx,c,canvas);output=await blob(canvas,dpi);
+  }finally{canvas.width=canvas.height=1;for(const im of decoded.values()){if(typeof im.close==='function')im.close();else im.src=''}}
+  await onPage(output,Math.floor(off/cap)+1);
+ }
+};
+
 // Batch mode: decode one source and draw one full sheet at a time.
 function addStickerServer(item,r){
  const button=document.createElement('button'),status=document.createElement('p');button.textContent='Передать на сервер Epson';button.className='primary';status.setAttribute('role','status');item.append(button,status);
