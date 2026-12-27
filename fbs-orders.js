@@ -1476,23 +1476,39 @@ async function epsonReconcile(c,j,suppliedPassword,deferBackup=false){
  }
 }
 let epsonHistoryOpen=null;
+// A mixed set may contain different PNGs, so one article can have multiple Epson jobs.
+function epsonHistoryScope(journal,id){
+ const selected=journal.find(j=>j.id===id);if(!selected)return [];
+ const part=epsonPartInfo(selected);if(!part)return [selected];
+ return journal.filter(j=>{const p=epsonPartInfo(j);return j.id===id||p&&p.group===part.group&&p.signature===part.signature}).sort((a,b)=>Math.min(...a.rowIds)-Math.min(...b.rowIds)||a.at-b.at);
+}
+function epsonPrinterPlan(batches,ids,mixedArticles){
+ const loads=Object.fromEntries(ids.map(id=>[id,0])),groups=new Map(),assign=new Map();
+ for(const batch of batches){const a=batch[0].article;if(mixedArticles.has(a))groups.set(a,(groups.get(a)||0)+batch.length)}
+ const jobs=[];
+ for(const batch of batches){const a=batch[0].article,mixed=mixedArticles.has(a);let kind=assign.get(a);
+  if(!kind){kind=ids.reduce((x,y)=>loads[x]<=loads[y]?x:y);if(mixed){assign.set(a,kind);loads[kind]+=groups.get(a)}else loads[kind]+=batch.length}
+  jobs.push({batch,kind});
+ }
+ return jobs;
+}
 function epsonHistoryDialog(c,onlyId=null){
  if(epsonHistoryOpen||!c)return;
  const d=E('dialog','',document.body);d.className='fbsLibraryDialog';epsonHistoryOpen=d;
  d.style.overflowX='hidden';d.style.overflowWrap='anywhere';
- const header=E('div','',d);header.className='fbsBulkHead';E('h3','История Epson',header);const close=B(header,'Закрыть ×',()=>d.close());
+ const header=E('div','',d);header.className='fbsBulkHead';E('h3',onlyId?'Эскизы и действия · тираж':'История Epson',header);const close=B(header,'Закрыть ×',()=>d.close());
  E('small','Очередь закрывается при приёме задания. Статус Epson проверяется отдельно; повтор не меняет количество заказа.',d);
  let running=false,checking=false,stopCheck=false,urls=[],limit=30;
  const tools=E('div','',d);tools.className='fbsActions';
  const search=E('input','',tools);search.type='search';search.placeholder='Артикул или номер заказа';search.setAttribute('aria-label','Поиск в истории Epson');search.style='width:100%;min-width:0;box-sizing:border-box';search.hidden=!!onlyId;
- const all=B(tools,'Проверить статусы всех заданий',checkAll);all.hidden=!!onlyId;
+ const all=B(tools,'Проверить статусы всех заданий',checkAll);all.hidden=!!onlyId&&epsonHistoryScope(epsonJournal(c),onlyId).length<2;
  const stop=B(tools,'Остановить проверку',()=>{stopCheck=true;stop.disabled=true});stop.hidden=true;
  const status=E('p','',d);status.setAttribute('role','status');status.style.overflowWrap='anywhere';
  const progress=E('progress','',d);progress.style.width='100%';progress.hidden=true;
  const summary=E('small','',d),body=E('div','',d);
  const more=B(d,'Показать ещё задания',()=>{limit+=30;refresh()});more.hidden=true;
  const valid=()=>d.open&&c===ptClient()&&c===viewClient&&!window.backupRestoring;
- const filtered=()=>epsonJournal(c).filter(j=>onlyId?j.id===onlyId:epsonHistoryMatches(j,search.value));
+ const filtered=()=>{const journal=epsonJournal(c);return onlyId?epsonHistoryScope(journal,onlyId):journal.filter(j=>epsonHistoryMatches(j,search.value))};
  search.oninput=()=>{if(!running&&!checking){limit=30;refresh()}};
  async function checkAll(){
   if(running||checking||!valid())return;
@@ -1518,13 +1534,15 @@ function epsonHistoryDialog(c,onlyId=null){
  }
  function refresh(){for(const url of urls)URL.revokeObjectURL(url);urls=[];body.replaceChildren();const st=states(c),list=filtered();
  all.textContent=search.value.trim()?'Проверить найденные задания':'Проверить статусы всех заданий';all.disabled=running||checking||!list.some(epsonCanCheck);
- summary.textContent='Найдено: '+list.length+' · завершено по Epson: '+list.filter(j=>epsonHistoryState(j).kind==='completed').length+' · ошибок: '+list.filter(j=>epsonHistoryState(j).kind==='error').length;
+ const group=onlyId&&list.length?epsonPartGroups(list).get(JSON.stringify([list[0].partyId,list[0].article])):null;
+ summary.textContent=(group&&!group.invalid?'Тираж: '+group.first.totalRows+' листов · принято/подтверждено '+[...group.rows.values()].filter(x=>x==='accepted'||x==='printed').length+' · на проверке '+[...group.rows.values()].filter(x=>x==='uncertain').length+' · без задания '+(group.first.totalRows-group.rows.size)+' · ':'')+'Найдено заданий: '+list.length+' · завершено по Epson: '+list.filter(j=>epsonHistoryState(j).kind==='completed').length+' · ошибок: '+list.filter(j=>epsonHistoryState(j).kind==='error').length;
  if(!list.length)E('p','Нет подходящих заданий.',body);
  const visible=list.filter((j,i)=>onlyId||i<limit||epsonOutstanding(c,j,st));more.hidden=!!onlyId||visible.length>=list.length;
  for(const j of visible){
   const row=E('div','',body);row.className='fbsLine';const outstanding=epsonOutstanding(c,j,st);
   const remote=epsonHistoryState(j);
   E('strong',j.article+' · '+j.copies+' листов '+j.sheet+' · принтер №'+(j.printer||epsonDefaults[j.route]),row);
+  if(j.totalRows>j.copies)E('small','Часть тиража: '+j.copies+' из '+j.totalRows+' листов'+(j.id===onlyId?' · выбранное задание':''),row);
   const badge=E('p',(j.remoteCheckError&&j.remotePrint&&j.status!=='released'?'Последний известный статус: ':'')+remote.label,row);badge.style='color:'+remote.color+';font-weight:600;margin:6px 0';
   E('small',time(j.at)+' · '+j.dpi+' DPI',row);
   if(j.remotePrint?.checkedAt)E('small','Проверено: '+time(j.remotePrint.checkedAt),row);
@@ -1537,7 +1555,7 @@ function epsonHistoryDialog(c,onlyId=null){
   const image=E('img','',row);image.alt='Сохранённый лист '+j.article;image.loading='lazy';image.style='width:100%;max-height:240px;object-fit:contain;background:white';image.hidden=true;
   const actions=E('div','',row);actions.className='fbsActions';
   if(j.jobId)E('small','ID Epson: '+j.jobId,row);
-  const serverLink=E('a','Проверить историю на сервере Epson',actions);serverLink.href='https://ozon-epson-print.purgenpurga.workers.dev/panel';serverLink.target='_blank';serverLink.rel='noopener noreferrer';
+  const serverLink=E('a','Проверить историю на сервере Epson',actions);serverLink.style.color='#9dbbff';serverLink.href='https://ozon-epson-print.purgenpurga.workers.dev/panel';serverLink.target='_blank';serverLink.rel='noopener noreferrer';
   if(epsonCanCheck(j))B(actions,'Проверить статус',async()=>{if(running||checking||!valid())return;checking=true;all.disabled=search.disabled=more.disabled=true;try{status.textContent='Проверяем '+j.article+'…';status.textContent=j.article+' · '+await epsonReconcile(c,j);if(valid())show()}catch(e){status.textContent=e.message}finally{checking=false;all.disabled=search.disabled=more.disabled=false;if(valid())refresh()}});
 
   const originalAccess=B(actions,'Оригинал и редактирование',()=>{if(running||checking||!valid())return;quickOriginal(c,{article:j.article})});
@@ -2698,7 +2716,9 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
     const preview=E('div','',dlg);E('small','На всех выбранных принтерах должна быть подходящая бумага. Не более 50 копий в одном задании.',dlg);
     const print=B(dlg,'Отправить на печать',()=>finish(true));print.className='primary';const test=B(dlg,'Тест без печати',()=>finish(false));B(dlg,'Отмена',()=>dlg.close());
     const selected=()=>Object.keys(fields).filter(id=>fields[id].checked);
-    function plan(ids){const loads=Object.fromEntries(ids.map(id=>[id,0]));return batches.map(batch=>{const kind=ids.reduce((a,b)=>loads[a]<=loads[b]?a:b);loads[kind]+=batch.length;return {batch,kind}})}
+    const mixedArticles=new Set(items.filter(x=>x.m?.mixedSet).map(x=>x.m.article));
+    if(mixedArticles.size)E('small','Разные листы одного набора будут отправлены на один принтер; другие товары распределяются по нагрузке.',dlg);
+    function plan(ids){return epsonPrinterPlan(batches,ids,mixedArticles)}
     function update(){const ids=selected();preview.replaceChildren();print.disabled=test.disabled=!ids.length;if(!ids.length)return;const jobs=plan(ids);for(const id of ids){const own=jobs.filter(j=>j.kind===id);E('p','Принтер №'+id+' · '+own.length+' заданий · '+own.reduce((n,j)=>n+j.batch.length,0)+' листов',preview)}}
     function finish(real){const ids=selected();if(!ids.length)return;result={real,printers:ids,jobs:plan(ids)};dlg.close()}
     for(const field of Object.values(fields))field.onchange=update;
