@@ -1,0 +1,10 @@
+const fs=require('node:fs');
+async function run(core){
+const mock=`const currentLines=()=>[],epsonJournal=()=>[],smallLayoutRule=r=>!!r,epsonLineStatus=l=>l.state||'new',deadlineValue=()=>0,smallRuleKey=r=>JSON.stringify(r),smallScriptUrl=()=> 'engine',mixedSetPlan=(m,q,r)=>({sheets:Math.ceil(q*15/8),pieces:q*15}),setPartBlob=async()=>{},smallValidCache=(v,h,e)=>v.hash===h&&v.engine===e&&v.blob?.type==='image/png',smallCheckPng=async()=>{},originalHash=async b=>b.id,cache=new Map(),smallCacheRead=async k=>cache.get(k),smallCacheWrite=async(k,v)=>cache.set(k,v);
+let renders=0;const renderMixedSet=async(c,o,r,count,add)=>{renders++;for(let i=1;i<=Math.ceil(count/8);i++)await add({size:100,type:'image/png',id:'hash'+i},i)};
+const m={article:'a',mixedSet:{parts:[{}],fill:{mode:'same'}}},r={pack:15,perSheet:8},line={key:'order1',post:{status:'awaiting_packaging'},ready:true,left:1,m,r,plan:{pieces:15,sheets:2}},o={meta:m,hash:'source'},guard=()=>{};let n=0;const check=(v)=>{if(!v)throw Error('check '+n);n++};
+`;
+const cases=`check(mixedQueueGroups('c',[line],[]).length===1);check(mixedQueueGroups('c',[{...line,state:'accepted'}],[]).length===0);check(mixedQueueGroups('c',[line,{...line,key:'order2'}],[]).length===2);check(mixedQueueGroups('c',[{...line,post:{status:'cancelled'}}],[]).length===0);let v=await mixedCachedPages('c',o,r,1,'white',300,guard);check(v.saved.pages.length===2&&!v.reused);v=await mixedCachedPages('c',o,r,1,'white',300,guard);check(v.reused&&renders===1);v=await mixedCachedPages('c',o,r,2,'white',300,guard);check(v.saved.pages.length===4&&renders===2);v=await mixedCachedPages('c',{...o,hash:'changed'},r,1,'white',300,guard);check(!v.reused&&renders===3);return n;`;
+return new Function('return (async()=>{'+mock+core+cases+'})();')();
+}
+const s=fs.readFileSync(require('node:path').join(__dirname,'../fbs-orders.js'),'utf8');run(s.slice(s.indexOf('function mixedQueueGroups'),s.indexOf('async function smallPrepareOne'))).then(console.log).catch(e=>{console.error(e);process.exitCode=1});
