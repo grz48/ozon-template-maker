@@ -1683,7 +1683,30 @@ async function smallPrepareOriginal(c,o,r,cut,guard,progress=()=>{},dpi=smallDpi
  guard();
  return {saved,reused};
 }
+
+function mixedQueueGroups(c,lines=currentLines(c),journal=epsonJournal(c)){
+ return lines.filter(l=>l.post.status==='awaiting_packaging'&&l.ready&&l.left&&l.m?.mixedSet&&smallLayoutRule(l.r)&&epsonLineStatus(l,journal)==='new').map(l=>({key:JSON.stringify(['mixed-order',l.key]),items:[l],units:l.left,pieces:l.plan.pieces,sheets:l.plan.sheets,deadline:deadlineValue(l.post.shipment)}));
+}
+function mixedCacheKey(c,m,r,q,cut,dpi){return JSON.stringify(['mixed-layout-v1',c,m.article,smallRuleKey(r),q,cut,dpi])}
+async function mixedCachedPages(c,o,r,q,cut,dpi,guard,progress=()=>{}){
+ const m=o.meta,p=mixedSetPlan(m,q,r),k=mixedCacheKey(c,m,r,q,cut,dpi),engine=smallScriptUrl();
+ const list=[...m.mixedSet.parts,...(m.mixedSet.fill.mode==='other'?[m.mixedSet.fill.part]:[])];
+ for(const part of list){guard();await setPartBlob(c,m,part)}guard();
+ const valid=async v=>{if(!v||v.hash!==o.hash||v.engine!==engine||!Array.isArray(v.pages)||v.pages.length!==p.sheets)return false;for(const x of v.pages){guard();if(!smallValidCache({...x,hash:v.hash,engine:v.engine},o.hash,engine))return false;try{await smallCheckPng(x.blob,dpi);if(await originalHash(x.blob)!==x.sheetSha)return false}catch{return false}}return true};
+ let saved=await smallCacheRead(k);if(await valid(saved))return {saved,reused:true};
+ const pages=[];let bytes=0;
+ await renderMixedSet(c,o,r,p.pieces,async(blob,i)=>{guard();if(i!==pages.length+1||pages.length>=p.sheets)throw Error('Неверный порядок листов набора');await smallCheckPng(blob,dpi);bytes+=blob.size;if(bytes>1024*1024*1024)throw Error('Предел 1 ГиБ готовых PNG');pages.push({blob,sheetSha:await originalHash(blob)});progress('Набор: '+i+' / '+p.sheets+' листов');guard()},{cut,dpi,progress});
+ if(pages.length!==p.sheets)throw Error('Не все листы набора сформированы');guard();await smallCacheWrite(k,{hash:o.hash,engine,pages,at:Date.now()});saved=await smallCacheRead(k);if(!await valid(saved))throw Error('Не подтверждено сохранение листов набора');guard();return {saved,reused:false};
+}
+function mixedCurrent(c,g){if(c!==ptClient()||c!==viewClient||window.backupRestoring)return null;const p=mixedQueueGroups(c).find(x=>x.key===g.key);return p&&groupSnapshot(p.items)===groupSnapshot(g.items)?p:null}
+async function mixedPrepareOne(c,g,cut,dpi){
+ const l=g.items[0],guard=()=>{if(!mixedCurrent(c,g)||smallDpi()!==dpi||smallRun?.cancel)throw Error('Очередь или DPI изменились')};
+ guard();const o=await smallReadOriginal(c,l.p.offer_id);guard();if(o.meta.sha256!==l.m.sha256||printTransformSignature(o.meta)!==printTransformSignature(l.m))throw Error('Состав набора изменился');
+ return mixedCachedPages(c,o,l.r,l.left,articleCut(o.meta),dpi,guard);
+}
+
 async function smallPrepareOne(c,g,cut,dpi){
+ if(g.items[0].m?.mixedSet)return mixedPrepareOne(c,g,cut,dpi);
  const o=await smallGetOriginal(c,g),guard=()=>{if(!smallCurrent(c,g)||smallDpi()!==dpi)throw Error('Очередь или DPI изменились при подготовке')};
  return smallPrepareOriginal(c,o,g.items[0].r,articleCut(o.meta),guard,undefined,dpi);
 }
@@ -1711,19 +1734,20 @@ async function smallAutoTick(){
  if(!smallAutoContext(c,cut,dpi)){smallAutoNote(c,'Ожидаем актуальную загрузку заказов Ozon.');return}
  smallAutoScanning=true;smallAutoAgain=false;
  try{
-  const groups=smallGroups(c),engine=smallScriptUrl(),todo=[],seen=new Set();let ready=0,deferred=0;
+  const groups=[...smallGroups(c),...mixedQueueGroups(c)],engine=smallScriptUrl(),todo=[],seen=new Set();let ready=0,deferred=0;
   for(const [k,v] of smallAutoFailures)if(v<=Date.now())smallAutoFailures.delete(k);
   if(!groups.length){smallAutoNote(c,'Нет заказов мелких наклеек, готовых к расчёту.');return}
   smallAutoNote(c,'Проверяем сохранённые листы · '+groups.length+' партий…');
   for(const g of groups){
    if(!smallAutoContext(c,cut,dpi)||smallRun||smallTestDialog||busy)return;
-   const l=g.items[0],article=l.p.offer_id,k=smallCacheKey(c,article,articleCut(l.m),dpi,l.r);
+   const l=g.items[0],article=l.p.offer_id,k=l.m?.mixedSet?mixedCacheKey(c,l.m,l.r,l.left,articleCut(l.m),dpi):smallCacheKey(c,article,articleCut(l.m),dpi,l.r);
    if(seen.has(k))continue;seen.add(k);
    const fk=smallAutoFailureKey(c,g,cut,dpi);
    try{
     const v=await smallCacheRead(k);
     if(!smallAutoContext(c,cut,dpi)||smallRun||smallTestDialog||busy)return;
-    if(!smallCurrent(c,g))continue;
+    if(!(l.m?.mixedSet?mixedCurrent(c,g):smallCurrent(c,g)))continue;
+    if(l.m?.mixedSet){const hash=await printSourceHash(l.m);if(v?.hash===hash&&v.engine===engine&&Array.isArray(v.pages)&&v.pages.length===l.plan.sheets&&v.pages.every(x=>smallValidCache({...x,hash,engine},hash,engine))){ready++;continue}if(smallAutoFailures.has(fk)){deferred++;continue}todo.push(g);continue}
     let hash=await printSourceHash(l.m);
     if(v&&!hash){const o=await smallReadOriginal(c,article);hash=o.hash}
     if(smallValidCache(v,hash,engine)){
@@ -1749,7 +1773,7 @@ async function smallRunGroups(c,groups,cut,automatic=false){
   for(const g of groups){
    if(job.cancel||c!==viewClient||c!==ptClient()||smallCut(c)!==cut||smallDpi()!==dpi||window.backupRestoring||automatic&&(!smallAutoContext(c,cut,dpi)||busy))break;
    const article=g.items[0].p.offer_id;smallSay(c,'Подготовка '+article+' · '+(made+reused+errors.length+1)+' / '+groups.length);
-   try{if(!smallCurrent(c,g))throw Error('Заказы изменились');const r=await smallPrepareOne(c,g,cut,dpi);smallAutoFailures.delete(smallAutoFailureKey(c,g,cut,dpi));if(r.reused)reused++;else made++}catch(e){errors.push(article+': '+e.message);if(automatic)smallAutoFailures.set(smallAutoFailureKey(c,g,cut,dpi),Date.now()+SMALL_AUTO_RETRY)}
+   try{if(!(g.items[0].m?.mixedSet?mixedCurrent(c,g):smallCurrent(c,g)))throw Error('Заказы изменились');const r=await smallPrepareOne(c,g,cut,dpi);smallAutoFailures.delete(smallAutoFailureKey(c,g,cut,dpi));if(r.reused)reused++;else made++}catch(e){errors.push(article+': '+e.message);if(automatic)smallAutoFailures.set(smallAutoFailureKey(c,g,cut,dpi),Date.now()+SMALL_AUTO_RETRY)}
   }
  }finally{
   smallRun=null;smallSay(c,'Новых листов: '+made+' · Из сохранённых: '+reused+(job.cancel?' · Остановлено':'')+(errors.length?' · Ошибок: '+errors.length+' — '+errors.join('; '):'')+'. Печатные статусы не изменены.');showSmallQueue();
@@ -2084,7 +2108,7 @@ function showSmallQueue(){
  const settings=E('details','',ui.body);settings.style='margin:10px 0;padding:10px;border:1px solid #485164;border-radius:12px';E('summary','Настройки и диагностика · '+dpi+' DPI',settings);
  const controls=E('div','',settings);controls.className='fbsActions';
  E('small','Линии реза: белые по умолчанию. Индивидуальный цвет — в базе оригиналов.',controls);
- const start=B(controls,'Подготовить повторяющиеся листы',()=>smallRunGroups(c,groups,cut));start.disabled=!!smallRun||!cut||!groups.length;
+ const mixed=mixedQueueGroups(c,lines,journal);const start=B(controls,'Подготовить листы и наборы',()=>smallRunGroups(c,[...groups,...mixed],cut));start.disabled=!!smallRun||!cut||!groups.length&&!mixed.length;
  const batchPrint=B(primary,'Подготовить и отправить в Epson',async()=>{
   try{const saved=await epsonPartyRead(c);if(saved){openLibraryPrint(c,saved.items,saved.orderLines,()=>show(),true,saved);return}}catch(e){smallSay(c,'Не удалось прочитать очередь: '+e.message);return}
   const ready=epsonNewLines(c).filter(l=>l.post.status==='awaiting_packaging'&&l.left&&l.ready&&smallLayoutRule(l.r));
@@ -2148,7 +2172,7 @@ function showSmallQueue(){
   E('strong',l.p.offer_id+' · '+l.post.posting_number,box);
   const rest=l.plan.pieces%l.r.perSheet;
   E('small',l.plan.sheets+' листов · на последнем '+(rest||l.r.perSheet)+' из '+l.r.perSheet,box);
-  B(box,'Сформировать без лишних наклеек',()=>openLibraryPrint(c,[{m:l.m,r:l.r,q:l.left}],[l],show,true));
+  if(l.m?.mixedSet){const tag=E('small','Проверяем готовые листы набора…',box);const g=mixed.find(x=>x.items[0].key===l.key);const prepare=B(box,'Подготовить набор',()=>{if(g)smallRunGroups(c,[g],cut)});prepare.disabled=!!smallRun||!g;const open=B(box,'Открыть набор для печати',()=>openLibraryPrint(c,[{m:l.m,r:l.r,q:l.left}],[l],show,true));open.disabled=!!smallRun;smallCacheRead(mixedCacheKey(c,l.m,l.r,l.left,articleCut(l.m),dpi)).then(async v=>{const hash=await printSourceHash(l.m);if(tag.isConnected)tag.textContent=v?.hash===hash&&v.engine===smallScriptUrl()&&v.pages?.length===l.plan.sheets?'Листы набора сохранены · '+l.plan.sheets+' шт.':'Набор ожидает подготовки'}).catch(e=>{if(tag.isConnected)tag.textContent=e.message})}else B(box,'Сформировать без лишних наклеек',()=>openLibraryPrint(c,[{m:l.m,r:l.r,q:l.left}],[l],show,true));
  }
  for(const g of groups){
   const l=g.items[0],article=l.p.offer_id,row=E('div','',newSection);row.className='fbsLine';
@@ -2977,7 +3001,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
       status.textContent='Подготовлено '+index+' из '+v.total+' листов';
      };
      const progress=msg=>{guard();status.textContent='Лист '+(index+1)+' / '+v.total+' · '+msg};
-     if(smallRule(x.r)){
+     if(original.meta.mixedSet){const {saved}=await mixedCachedPages(c,original,x.r,x.q,articleCut(original.meta,cut.value),dpi,guard,progress);for(let page=0;page<saved.pages.length;page++)await add(saved.pages[page].blob,page+1)}else if(smallRule(x.r)){
       // Full packs use one verified cached layout, including later orders for this article.
        const {saved}=await smallPrepareOriginal(c,original,x.r,articleCut(original.meta,cut.value),guard,progress,dpi);
        const blob=saved.blob;
