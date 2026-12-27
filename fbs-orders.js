@@ -60,7 +60,7 @@ function mixedSetPlan(m,q,r){
  slots.push(...Array(extra).fill(fill));return {slots,pack,pieces:pack*q,extra:fill===null?0:extra,empty:fill===null?extra:0,sheets:slots.length/r.perSheet}
 }
 function setRule(m,r){if(!m?.mixedSet)return r;const v=m.mixedSet,base=v.rule;if(!base||!Array.isArray(v.parts))return null;const p={...base,pack:v.parts.reduce((n,x)=>n+Number(x.qty),0),mixedSet:true};try{mixedSetPlan(m,1,p);return p}catch{return null}}
-async function setPartBlob(c,m,p){const a=setMemberArticle(m.article,p.id),k=key(c,a),meta=await dbRead('meta',k),source=await dbRead('images',k);if(!meta||meta.setParent!==m.article||meta.client!==c||meta.sha256!==p.sha256||!source?.size||source.size!==meta.size||await originalHash(source)!==p.sha256)throw Error('Нет проверенного оригинала набора: '+(p.name||p.id));return source}
+async function setPartBlob(c,m,p){const a=setMemberArticle(m.article,p.id),k=key(c,a),meta=await dbRead('meta',k),source=await dbRead('images',k);if(!meta||meta.key!==k||meta.setParent!==m.article||meta.client!==c||meta.sha256!==p.sha256||!source?.size||!source.type.startsWith('image/')||source.size!==meta.size||source.type!==meta.mime||await originalHash(source)!==p.sha256)throw Error('Нет проверенного оригинала набора: '+(p.name||p.id));return source}
 async function renderMixedSet(c,o,r,count,onPage,options){
  const m=o.meta,q=count/r.pack,p=mixedSetPlan(m,q,r);if(typeof window.stickerRenderMixedFbs!=='function')throw Error('Обновите модуль раскладки');
  const list=[...m.mixedSet.parts,...(m.mixedSet.fill.mode==='other'?[m.mixedSet.fill.part]:[])],sources=[];
@@ -85,15 +85,15 @@ async function openMixedSet(c,initial,onChange=()=>{}){
  function render(){box.replaceChildren();for(const x of rows){const row=E('div','',box);row.className='fbsLine';const im=E('img','',row);im.src=x.url;im.style='width:70px;max-height:90px;object-fit:contain';E('strong',x.name,row);const q=E('input','',row);q.type='number';q.min='1';q.max='10000';q.value=x.qty;q.oninput=()=>{x.qty=Number(q.value);update()};const replace=E('input','',row);replace.type='file';replace.accept='image/*';replace.onchange=async()=>{try{if(working||!replace.files[0])return;const n=await makePart(replace.files[0]);Object.assign(x,n,{qty:x.qty});render()}catch(e){status.textContent=e.message}};B(row,'Обрезка',async()=>{if(working)return;const v=await editPrintCrop(x.file,x.printCrop,x.name);if(v!==null){x.printCrop=v.crop;update()}});B(row,'Цвет',async()=>{if(working)return;const v=await editPrintColor(x.file,x.printColor,x.name,x.printCrop);if(v!==null){x.printColor=v;update()}});B(row,'Удалить',()=>{rows=rows.filter(v=>v!==x);render()})}update()}
  async function makePart(file,meta={}){if(!file?.size||!file.type.startsWith('image/'))throw Error('Выберите изображение');const im=await createImageBitmap(file);im.close();const url=URL.createObjectURL(file);urls.push(url);return {id:crypto.randomUUID(),name:file.name||meta.filename||'Оригинал',qty:1,file,url,sha256:await originalHash(file),printCrop:meta.printCrop||null,printColor:meta.printColor||null}}
  function part(x){return {id:x.id,name:x.name,qty:x.qty,sha256:x.sha256,printCrop:x.printCrop||null,printColor:x.printColor||null}}
- function draft(){const base=readRules(c)[categoryKey(cat.value)]||old?.mixedSet?.rule;if(!smallLayoutRule(base))throw Error('Выберите категорию с корректной раскладкой А4');const rule={...base,pack:rows.reduce((n,x)=>n+x.qty,0),mixedSet:true},v={version:1,rule,parts:rows.map(part),fill:fill.value==='same'?{mode:'same',id:same.value}:fill.value==='other'?{mode:'other',part:filler?part(filler):null}:{mode:'empty'}};return {m:{mixedSet:v},r:rule}}
+ function draft(){const base=cat.value?(cat.value===old?.category&&old?.mixedSet?old.mixedSet.rule:readRules(c)[categoryKey(cat.value)]):null;if(!smallLayoutRule(base))throw Error('Выберите категорию с корректной раскладкой А4');const rule={...base,pack:rows.reduce((n,x)=>n+x.qty,0),mixedSet:true},v={version:1,rule,parts:rows.map(part),fill:fill.value==='same'?{mode:'same',id:same.value}:fill.value==='other'?{mode:'other',part:filler?part(filler):null}:{mode:'empty'}};return {m:{mixedSet:v},r:rule}}
  pick.onchange=async()=>{if(working)return;working=true;lock();try{for(const file of pick.files){if(rows.length>=50)throw Error('Максимум 50 дизайнов');rows.push(await makePart(file))}}catch(e){status.textContent=e.message}finally{working=false;pick.value='';render()}};
- external.onchange=async()=>{try{if(external.files[0])filler=await makePart(external.files[0]);update()}catch(e){status.textContent=e.message}};
- extList.onchange=async()=>{try{if(!extList.value)return;const m=await dbRead('meta',key(c,extList.value)),blob=await dbRead('images',m.key);if(!blob||await originalHash(blob)!==m.sha256)throw Error('Оригинал повреждён');filler=await makePart(new File([blob],m.filename,{type:blob.type}),m);update()}catch(e){status.textContent=e.message}};
+ external.onchange=async()=>{if(working)return;working=true;lock();try{if(external.files[0])filler=await makePart(external.files[0]);guard()}catch(e){status.textContent=e.message}finally{working=false;update()}};
+ extList.onchange=async()=>{if(working||!extList.value)return;working=true;lock();try{const m=await dbRead('meta',key(c,extList.value));if(!m||m.mixedSet||m.setParent)throw Error('Выберите одиночный оригинал');const blob=await dbRead('images',m.key);if(!blob||await originalHash(blob)!==m.sha256)throw Error('Оригинал повреждён');filler=await makePart(new File([blob],m.filename,{type:blob.type}),m);guard()}catch(e){status.textContent=e.message}finally{working=false;update()}};
  fill.onchange=same.onchange=cat.onchange=update;
  async function saveSet(){
  if(working)return;working=true;lock();let locked=false;
  try{guard();const a=article.value.trim();if(!a||a.startsWith('@set-part:'))throw Error('Укажите обычный артикул');const {m,r}=draft();mixedSetPlan(m,1,r);if(libraryWriting||bindingOriginals.size||smallRun||libraryPrintDialog||smallTestDialog)throw Error('Завершите подготовку печати');libraryWriting=true;locked=true;
- const token=$('sellerToken').value.trim(),product=await fetchCatalogOriginal(c,a,token);guard();if(!product)throw Error('Артикул не найден в Ozon');const k=key(c,a),prior=await dbRead('meta',k),priorBlob=await dbRead('images',k);if(initial&&JSON.stringify(prior)!==JSON.stringify(old)||!initial&&prior)throw Error('Запись уже существует: откройте её из базы для изменения набора');
+ const token=$('sellerToken').value.trim(),product=await fetchCatalogOriginal(c,a,token);guard();if(!product)throw Error('Артикул не найден в Ozon');const k=key(c,a),prior=await dbRead('meta',k),priorBlob=await dbRead('images',k);if(!prior&&priorBlob)throw Error('Найдены данные без записи артикула. Сначала восстановите реестр');if(initial&&JSON.stringify(prior)!==JSON.stringify(old)||!initial&&prior)throw Error('Запись уже существует: откройте её из базы для изменения набора');
  if(originalReplacePendingSplit(a,currentLines(c),epsonJournal(c),states(c))||await epsonPartyRead(c))throw Error('Сначала завершите сохранённую партию Epson');
  const parts=[...rows,...(fill.value==='other'?[filler]:[])],prepared=[];
  for(const x of parts){const pa=setMemberArticle(a,x.id),pk=key(c,pa),prev=await dbRead('meta',pk),blob=await dbRead('images',pk);if(await originalHash(x.file)!==x.sha256||prev&&(prev.sha256!==x.sha256||prev.setParent!==a)||blob&&await originalHash(blob)!==x.sha256)throw Error('Конфликт оригинала набора');prepared.push({meta:{key:pk,client:c,article:pa,setParent:a,name:x.name,category:'',filename:x.name,created:prev?.created||Date.now(),size:x.file.size,mime:x.file.type,sha256:x.sha256,storage:'local'},blob:x.file,prior:prev,had:!!blob})}
@@ -942,7 +942,7 @@ function attachOriginal(c,l,row,onSaved=()=>{},onError=()=>{}){
   try{
    if(!file.size||!file.type.startsWith('image/'))throw Error('Выберите корректное изображение');
    const im=await createImageBitmap(file);im.close();guard();
-   const prior=await dbRead('meta',k),old=await dbRead('images',k),sha=await originalHash(file);guard();
+   const prior=await dbRead('meta',k),old=await dbRead('images',k),sha=await originalHash(file);guard();if(prior?.mixedSet)throw Error('Редактируйте состав набора через базу оригиналов');
    if(old&&await originalHash(old)!==sha||prior?.sha256&&prior.sha256!==sha)throw Error('Этот артикул уже связан с другим оригиналом. Перезапись запрещена.');
    const cats=printCategories(c);
    let cat=cats.includes(prior?.category)?prior.category:categoryEvidence(c,article,cats);
@@ -3097,6 +3097,7 @@ async function saveArticlePrintSettings(c,m,settings,guard){
  }finally{libraryWriting=false;bindingOriginals.delete(k)}
 }
 async function libraryReplace(c,m,file,old,guard){
+ if(m.mixedSet||m.setParent)throw Error('Редактируйте состав набора через базу оригиналов');
  const k=key(c,m.article);
  if(bindingOriginals.has(k)||smallRun||smallTestDialog||libraryPrintDialog||libraryWriting)throw Error('Дождитесь окончания текущей подготовки или отправки листов');
  libraryWriting=true;bindingOriginals.add(k);
