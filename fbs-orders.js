@@ -48,8 +48,70 @@ function printCropKey(raw){return JSON.stringify(normalizePrintCrop(raw))}
 function normalizeCutColor(v){return v==='white'||v==='#ffffff'?'white':v==='black'||v==='#000000'?'black':typeof v==='string'&&/^#[0-9a-f]{6}$/i.test(v)?v.toLowerCase():''}
 function articleCut(meta,override=''){return normalizeCutColor(override)||normalizeCutColor(meta?.printCut)||'white'}
 function cutLabel(v){return v==='white'?'Белая':v==='black'?'Чёрная':v||'Белая (стандарт)'}
-function printSettingsKey(meta){return JSON.stringify([normalizePrintColor(meta?.printColor),normalizePrintCrop(meta?.printCrop),meta?.category||'',Number(meta?.categoryChangedAt)||0,normalizeCutColor(meta?.printCut)])}
+
+function setMemberArticle(a,id){return '@set-part:'+JSON.stringify([a,id])}
+function mixedSetPlan(m,q,r){
+ const v=m?.mixedSet;if(!v||v.version!==1||!Array.isArray(v.parts)||!v.parts.length||v.parts.length>50||!Number.isSafeInteger(q)||q<1||!smallLayoutRule(r))throw Error('Некорректный состав или формат набора');
+ const ids=new Set();let pack=0;
+ for(const p of v.parts){if(typeof p.id!=='string'||!p.id||ids.has(p.id)||!/^[a-f0-9]{64}$/.test(p.sha256)||!Number.isSafeInteger(p.qty)||p.qty<1||p.qty>10000)throw Error('Повреждён состав набора');ids.add(p.id);pack+=p.qty}
+ if(pack!==r.pack||pack*q>200*r.perSheet)throw Error('Состав набора не совпадает с правилом или превышен лимит 200 листов');
+ const slots=v.parts.flatMap((p,i)=>Array(p.qty*q).fill(i)),extra=(r.perSheet-slots.length%r.perSheet)%r.perSheet;
+ let fill=null;if(v.fill?.mode==='same'){fill=v.parts.findIndex(p=>p.id===v.fill.id);if(fill<0)throw Error('Не выбран дополнительный дизайн')}else if(v.fill?.mode==='other'){if(!v.fill.part||typeof v.fill.part.id!=='string'||ids.has(v.fill.part.id)||!/^[a-f0-9]{64}$/.test(v.fill.part.sha256))throw Error('Некорректный дополнительный оригинал');fill=v.parts.length}else if(v.fill?.mode!=='empty')throw Error('Неизвестный режим заполнения');
+ slots.push(...Array(extra).fill(fill));return {slots,pack,pieces:pack*q,extra:fill===null?0:extra,empty:fill===null?extra:0,sheets:slots.length/r.perSheet}
+}
+function setRule(m,r){if(!m?.mixedSet)return r;const v=m.mixedSet,base=v.rule;if(!base||!Array.isArray(v.parts))return null;const p={...base,pack:v.parts.reduce((n,x)=>n+Number(x.qty),0),mixedSet:true};try{mixedSetPlan(m,1,p);return p}catch{return null}}
+async function setPartBlob(c,m,p){const a=setMemberArticle(m.article,p.id),k=key(c,a),meta=await dbRead('meta',k),source=await dbRead('images',k);if(!meta||meta.setParent!==m.article||meta.client!==c||meta.sha256!==p.sha256||!source?.size||source.size!==meta.size||await originalHash(source)!==p.sha256)throw Error('Нет проверенного оригинала набора: '+(p.name||p.id));return source}
+async function renderMixedSet(c,o,r,count,onPage,options){
+ const m=o.meta,q=count/r.pack,p=mixedSetPlan(m,q,r);if(typeof window.stickerRenderMixedFbs!=='function')throw Error('Обновите модуль раскладки');
+ const list=[...m.mixedSet.parts,...(m.mixedSet.fill.mode==='other'?[m.mixedSet.fill.part]:[])],sources=[];
+ for(const part of list){if(c!==ptClient()||window.backupRestoring)throw Error('Магазин изменился');sources.push(await correctedPrintSource(await setPartBlob(c,m,part),part))}
+ await window.stickerRenderMixedFbs(sources,p.slots,r,onPage,options);
+}
+async function renderArticle(c,o,r,count,onPage,options){if(o.meta.mixedSet)return renderMixedSet(c,o,r,count,onPage,options);return window.stickerRenderFbs(await correctedPrintSource(o.source,o.meta),r,count,onPage,options)}
+async function openMixedSet(c,initial,onChange=()=>{}){
+ if(c!==ptClient()||c!==viewClient||libraryWriting||smallRun||libraryPrintDialog||smallTestDialog||window.backupRestoring||document.querySelector('.fbsSetEditor[open]'))return;
+ const d=E('dialog','',document.body);d.className='fbsLibraryDialog fbsSetEditor';let working=false,rows=[],urls=[],old=null,filler=null;
+ E('h3','Набор разных наклеек',d);const close=B(d,'Закрыть ×',()=>{if(!working)d.close()});const article=E('input','',d);article.placeholder='Артикул Ozon';article.value=initial?.article||'';article.readOnly=!!initial;
+ const cat=E('select','',d);E('option','Выберите категорию с раскладкой А4',cat).value='';for(const name of printCategories(c)){const r=readRules(c)[categoryKey(name)];if(smallLayoutRule(r))E('option',name+' · '+r.width+'×'+r.height+' см · '+r.perSheet+' на А4',cat).value=name}
+ cat.value=initial?.category||'';const pick=E('input','',d);pick.type='file';pick.accept='image/*';pick.multiple=true;E('small','Добавьте оригиналы, задайте количество каждого. Можно выбрать несколько файлов за один раз.',d);
+ const box=E('div','',d),fill=E('select','',d);for(const [v,t] of [['same','Заполнять свободные места дизайном из набора'],['other','Заполнять другим оригиналом'],['empty','Оставлять пустыми']])E('option',t,fill).value=v;
+ const same=E('select','',d),external=E('input','',d);external.type='file';external.accept='image/*';
+ const extList=E('select','',d);E('option','Или выбрать оригинал из базы',extList).value='';
+ const extStatus=E('small','',d),summary=E('p','',d),status=E('p','',d);status.style.whiteSpace='pre-wrap';
+ const save=B(d,'Сохранить набор в базе',saveSet);save.className='primary';const preview=B(d,'Предпросмотр листов',async()=>{if(working)return;try{const {m,r}=draft();const q=prompt('Количество комплектов','1');if(q===null)return;const p=mixedSetPlan(m,Number(q),r);if(p.sheets>20)throw Error('Для предпросмотра максимум 20 листов');working=true;lock();const out=E('dialog','',document.body);out.className='fbsLibraryDialog';const links=[];B(out,'Закрыть',()=>out.close());out.addEventListener('close',()=>{links.forEach(u=>URL.revokeObjectURL(u));out.remove()},{once:true});E('p',p.pieces+' основных · '+p.extra+' дополнительных · '+p.sheets+' листов',out);out.showModal();const sources=[];for(const x of [...rows,...(fill.value==='other'?[filler]:[])])sources.push(await correctedPrintSource(x.file,x));await window.stickerRenderMixedFbs(sources,p.slots,r,async(blob,i)=>{if(!out.open)throw Error('Предпросмотр закрыт');const url=URL.createObjectURL(blob);links.push(url);const im=E('img','',out);im.src=url;im.style='width:100%;max-height:420px;object-fit:contain';E('p','Лист '+i,out)},{dpi:smallDpi(),cut:articleCut(initial)});}catch(e){status.textContent=e.message}finally{working=false;lock()}});
+ const guard=()=>{if(!d.open||c!==ptClient()||c!==viewClient||window.backupRestoring)throw Error('Магазин или окно изменились')};
+ function lock(){for(const e of d.querySelectorAll('input,select,button'))e.disabled=working;close.disabled=working;save.disabled=preview.disabled=working||!rows.length}
+ function update(){const prev=same.value;same.replaceChildren();for(const x of rows)E('option',x.name,same).value=x.id;if(rows.some(x=>x.id===prev))same.value=prev;same.hidden=fill.value!=='same';external.hidden=extList.hidden=extStatus.hidden=fill.value!=='other';extStatus.textContent=filler?'Дополнительный: '+filler.name:'Выберите дополнительный оригинал';try{const {m,r}=draft();const p=mixedSetPlan(m,1,r);summary.textContent=rows.length+' дизайнов · '+p.pieces+' в комплекте · '+p.sheets+' листов · '+p.extra+' дополнительных · '+p.empty+' пустых'}catch(e){summary.textContent=e.message}lock()}
+ function render(){box.replaceChildren();for(const x of rows){const row=E('div','',box);row.className='fbsLine';const im=E('img','',row);im.src=x.url;im.style='width:70px;max-height:90px;object-fit:contain';E('strong',x.name,row);const q=E('input','',row);q.type='number';q.min='1';q.max='10000';q.value=x.qty;q.oninput=()=>{x.qty=Number(q.value);update()};const replace=E('input','',row);replace.type='file';replace.accept='image/*';replace.onchange=async()=>{try{if(working||!replace.files[0])return;const n=await makePart(replace.files[0]);Object.assign(x,n,{qty:x.qty});render()}catch(e){status.textContent=e.message}};B(row,'Обрезка',async()=>{if(working)return;const v=await editPrintCrop(x.file,x.printCrop,x.name);if(v!==null){x.printCrop=v.crop;update()}});B(row,'Цвет',async()=>{if(working)return;const v=await editPrintColor(x.file,x.printColor,x.name,x.printCrop);if(v!==null){x.printColor=v;update()}});B(row,'Удалить',()=>{rows=rows.filter(v=>v!==x);render()})}update()}
+ async function makePart(file,meta={}){if(!file?.size||!file.type.startsWith('image/'))throw Error('Выберите изображение');const im=await createImageBitmap(file);im.close();const url=URL.createObjectURL(file);urls.push(url);return {id:crypto.randomUUID(),name:file.name||meta.filename||'Оригинал',qty:1,file,url,sha256:await originalHash(file),printCrop:meta.printCrop||null,printColor:meta.printColor||null}}
+ function part(x){return {id:x.id,name:x.name,qty:x.qty,sha256:x.sha256,printCrop:x.printCrop||null,printColor:x.printColor||null}}
+ function draft(){const base=readRules(c)[categoryKey(cat.value)]||old?.mixedSet?.rule;if(!smallLayoutRule(base))throw Error('Выберите категорию с корректной раскладкой А4');const rule={...base,pack:rows.reduce((n,x)=>n+x.qty,0),mixedSet:true},v={version:1,rule,parts:rows.map(part),fill:fill.value==='same'?{mode:'same',id:same.value}:fill.value==='other'?{mode:'other',part:filler?part(filler):null}:{mode:'empty'}};return {m:{mixedSet:v},r:rule}}
+ pick.onchange=async()=>{if(working)return;working=true;lock();try{for(const file of pick.files){if(rows.length>=50)throw Error('Максимум 50 дизайнов');rows.push(await makePart(file))}}catch(e){status.textContent=e.message}finally{working=false;pick.value='';render()}};
+ external.onchange=async()=>{try{if(external.files[0])filler=await makePart(external.files[0]);update()}catch(e){status.textContent=e.message}};
+ extList.onchange=async()=>{try{if(!extList.value)return;const m=await dbRead('meta',key(c,extList.value)),blob=await dbRead('images',m.key);if(!blob||await originalHash(blob)!==m.sha256)throw Error('Оригинал повреждён');filler=await makePart(new File([blob],m.filename,{type:blob.type}),m);update()}catch(e){status.textContent=e.message}};
+ fill.onchange=same.onchange=cat.onchange=update;
+ async function saveSet(){
+ if(working)return;working=true;lock();let locked=false;
+ try{guard();const a=article.value.trim();if(!a||a.startsWith('@set-part:'))throw Error('Укажите обычный артикул');const {m,r}=draft();mixedSetPlan(m,1,r);if(libraryWriting||bindingOriginals.size||smallRun||libraryPrintDialog||smallTestDialog)throw Error('Завершите подготовку печати');libraryWriting=true;locked=true;
+ const token=$('sellerToken').value.trim(),product=await fetchCatalogOriginal(c,a,token);guard();if(!product)throw Error('Артикул не найден в Ozon');const k=key(c,a),prior=await dbRead('meta',k),priorBlob=await dbRead('images',k);if(initial&&JSON.stringify(prior)!==JSON.stringify(old)||!initial&&prior)throw Error('Запись уже существует: откройте её из базы для изменения набора');
+ if(originalReplacePendingSplit(a,currentLines(c),epsonJournal(c),states(c))||await epsonPartyRead(c))throw Error('Сначала завершите сохранённую партию Epson');
+ const parts=[...rows,...(fill.value==='other'?[filler]:[])],prepared=[];
+ for(const x of parts){const pa=setMemberArticle(a,x.id),pk=key(c,pa),prev=await dbRead('meta',pk),blob=await dbRead('images',pk);if(await originalHash(x.file)!==x.sha256||prev&&(prev.sha256!==x.sha256||prev.setParent!==a)||blob&&await originalHash(blob)!==x.sha256)throw Error('Конфликт оригинала набора');prepared.push({meta:{key:pk,client:c,article:pa,setParent:a,name:x.name,category:'',filename:x.name,created:prev?.created||Date.now(),size:x.file.size,mime:x.file.type,sha256:x.sha256,storage:'local'},blob:x.file,prior:prev,had:!!blob})}
+ const first=rows[0],mainBlob=priorBlob||first.file;if(prior&&(!priorBlob||await originalHash(priorBlob)!==prior.sha256))throw Error('Существующий оригинал повреждён');const parent={...(prior||{}),key:k,client:c,article:a,name:product.name,category:cat.value,filename:prior?.filename||first.name,created:prior?.created||Date.now(),categoryChangedAt:Date.now(),size:mainBlob.size,mime:mainBlob.type,sha256:prior?.sha256||first.sha256,storage:'local',mixedSet:m.mixedSet};
+ prepared.push({meta:parent,blob:mainBlob,prior,had:!!priorBlob});guard();if(!confirm('Сохранить '+a+' · '+r.pack+' наклеек в комплекте? Старые файлы сохраняются; заказы и остатки Ozon не изменяются.'))return;
+ const db=await openDb();guard();await new Promise((ok,no)=>{const tx=db.transaction(['meta','images'],'readwrite'),ms=tx.objectStore('meta'),bs=tx.objectStore('images');for(const p of prepared){const req=ms.get(p.meta.key);req.onsuccess=()=>{if(JSON.stringify(req.result??null)!==JSON.stringify(p.prior??null)||c!==ptClient()){tx.abort();return}const v=imageGet(bs,p.meta.key);v.onsuccess=()=>{if(!!v.result!==p.had){tx.abort();return}ms.put(p.meta);if(!p.had)imagePut(bs,p.blob,p.meta.key,p.meta.sha256)}}}tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('Запись набора отменена'))});
+ for(const p of prepared)await verifyLocalOriginal(p.meta);old=parent;initial=parent;article.readOnly=true;await refreshRegistry(c);show();await confirmOriginalBackup(c,prepared.map(p=>p.meta));guard();status.textContent='Набор сохранён и проверен. '+r.pack+' наклеек на комплект.';onChange();
+ }catch(e){status.textContent=e.message}finally{if(locked)libraryWriting=false;working=false;lock()}
+ }
+ d.addEventListener('cancel',e=>{if(working)e.preventDefault()});d.addEventListener('close',()=>{urls.forEach(u=>URL.revokeObjectURL(u));d.remove()},{once:true});d.showModal();working=true;lock();
+ try{for(const m of await dbRead('meta',c,true))if(!m.setParent&&!m.mixedSet&&m.article!==initial?.article)E('option',m.name+' · '+m.article,extList).value=m.article;
+ if(initial){old=await dbRead('meta',initial.key);if(!old)throw Error('Запись не найдена');if(old.mixedSet){for(const p of old.mixedSet.parts){const file=await setPartBlob(c,old,p);const x=await makePart(new File([file],p.name,{type:file.type}),p);rows.push({...x,...p})}fill.value=old.mixedSet.fill.mode;if(fill.value==='other'){const p=old.mixedSet.fill.part,blob=await setPartBlob(c,old,p);filler={...await makePart(new File([blob],p.name,{type:blob.type}),p),...p}}}else{const file=await dbRead('images',old.key);if(file)rows.push(await makePart(new File([file],old.filename,{type:file.type}),old))}}
+ }catch(e){status.textContent=e.message;save.hidden=true;preview.hidden=true}finally{working=false;render();if(old?.mixedSet?.fill.mode==='same')same.value=old.mixedSet.fill.id;update()}
+}
+
+function printSettingsKey(meta){return JSON.stringify([normalizePrintColor(meta?.printColor),normalizePrintCrop(meta?.printCrop),meta?.category||'',Number(meta?.categoryChangedAt)||0,normalizeCutColor(meta?.printCut),meta?.mixedSet||null])}
 function printTransformSignature(meta){
+ if(meta?.mixedSet)return JSON.stringify(['mixed-set-v1',meta.mixedSet,normalizeCutColor(meta.printCut)||'white']);
  const color=printColorSignature(meta?.printColor),crop=normalizePrintCrop(meta?.printCrop);
  // Preserve existing cache and party signatures for all articles without a crop.
  const base=crop?JSON.stringify(['crop-v1',crop,color]):color,cut=normalizeCutColor(meta?.printCut);return cut&&cut!=='white'?JSON.stringify(['cut-v1',base,cut]):base;
@@ -297,7 +359,7 @@ async function saveSources(client,rows,progress=()=>{}){
   if(!blob.size||!blob.type.startsWith('image/')||(source.size!=null&&Number(source.size)!==blob.size))throw Error('Некорректный оригинал или размер изменился: '+article);
   const template=(data.productTemplates||[]).find(t=>t.id===row.templateId&&t.client===client);if(!template)throw Error('Нет шаблона для оригинала '+article);
   const hash=await originalHash(blob),meta=localOriginalMeta(client,row,template.category||'',blob,hash);
-  const previous=await dbRead('meta',meta.key),oldBlob=await dbRead('images',meta.key);
+  const previous=await dbRead('meta',meta.key),oldBlob=await dbRead('images',meta.key);if(previous?.mixedSet)throw Error('Артикул уже является набором: '+article);
   if(oldBlob&&await originalHash(oldBlob)!==hash)throw Error('Для артикула '+article+' уже сохранён другой оригинал. Перезапись запрещена.');
   if(previous?.sha256&&previous.sha256!==hash)throw Error('Артикул '+article+' уже связан с другим оригиналом. Перезапись запрещена.');
   if(previous){meta.created=previous.created??meta.created;if(previous.previousHashes)meta.previousHashes=previous.previousHashes;if(previous.previousOriginal)meta.previousOriginal=previous.previousOriginal;if(previous.previousOriginals)meta.previousOriginals=previous.previousOriginals;if(previous.updated)meta.updated=previous.updated;if(previous.printColor)meta.printColor=normalizePrintColor(previous.printColor);if(previous.printCrop)meta.printCrop=normalizePrintCrop(previous.printCrop);if(previous.printCut)meta.printCut=normalizeCutColor(previous.printCut);if(previous.categoryChangedAt)meta.categoryChangedAt=previous.categoryChangedAt}
@@ -595,7 +657,7 @@ async function fetchOrders(call,now,days){
 function pendingLines(rows,meta,st){const out=[];for(const post of rows){if(post.status!=='awaiting_packaging')continue;for(const p of post.products){const k=lineKey(post,p),m=meta.get(p.offer_id),done=Math.min(p.quantity,Math.max(0,Math.floor(Number(st[k]?.printed)||0)));out.push({key:k,post,p,m,done,left:p.quantity-done})}}return out}
 function time(v){const d=new Date(v);return Number.isFinite(d.getTime())?d.toLocaleString('ru-RU'):'—'}
 function setStatus(s){$('fbsStatus').textContent=s}
-async function refreshRegistry(c){const m=await dbRead('meta',c,true);if(c===ptClient()&&c===viewClient)registry=new Map(m.map(x=>[x.article,x]))}
+async function refreshRegistry(c){const m=await dbRead('meta',c,true);if(c===ptClient()&&c===viewClient)registry=new Map(m.filter(x=>!x.setParent).map(x=>[x.article,x]))}
 function changeClient(){const c=ptClient();if(c!==viewClient){viewClient=c;records=[];registry=new Map();lastRun=0;const cache=loadJSON(cacheKey(c),null);if(cache&&Array.isArray(cache.records)){records=cache.records;lastRun=cache.at||0;setStatus('Сохранённые данные · '+time(lastRun)+' · обновите перед печатью.')}else setStatus('Нажмите «Загрузить заказы».');}}
 
 // Print rules are explicitly configured per store/category; sold units remain the persisted unit.
@@ -614,7 +676,7 @@ function layoutError(r){
  return '';
 }
 function planLine(q,r){if(!validRule(r)||!Number.isSafeInteger(q)||q<0)return null;const pieces=q*r.pack,sheets=Math.ceil(pieces/r.perSheet);return Number.isSafeInteger(pieces)&&Number.isSafeInteger(sheets)?{pieces,sheets}:null}
-function enrich(l,rules,st){const saved=st[l.key],snap=saved?.rule,categoryChanged=!!l.left&&(Number(l.m?.categoryChangedAt)||0)>(Number(saved?.at)||0),r=validRule(snap)&&!categoryChanged?snap:rules[categoryKey(l.m?.category||'')],plan=planLine(l.left,r);return {...l,r,plan,ready:!!(l.m&&plan),problem:!l.m?'Нет оригинала':!l.m.category&&(!validRule(snap)||categoryChanged)?'Не назначена категория':!plan?'Не заданы правила печати':''}}
+function enrich(l,rules,st){const saved=st[l.key],snap=saved?.rule,categoryChanged=!!l.left&&(Number(l.m?.categoryChangedAt)||0)>(Number(saved?.at)||0),r=setRule(l.m,validRule(snap)&&!categoryChanged?snap:rules[categoryKey(l.m?.category||'')]),plan=planLine(l.left,r);return {...l,r,plan,ready:!!(l.m&&plan),problem:!l.m?'Нет оригинала':!l.m.category&&(!validRule(snap)||categoryChanged)?'Не назначена категория':!plan?'Не заданы правила печати':''}}
 // Group only identical articles/SKUs with identical print profiles. Preserve allocations.
 function deadlineValue(v){const t=Date.parse(v);return Number.isFinite(t)?t:Infinity}
 function productionGroups(lines){
@@ -1128,9 +1190,9 @@ function layoutButton(parent,c,items,repeat=false){
    let n=0;const dpi=smallDpi();
    for(const l of items){
     if(stopped||c!==ptClient())break;
-    const original=await smallReadOriginal(c,l.p.offer_id),source=await correctedPrintSource(original.source,original.meta);
+    const original=await smallReadOriginal(c,l.p.offer_id);
     const count=(repeat?l.p.quantity:l.left)*l.r.pack;
-    await window.stickerRenderFbs(source,l.r,count,async(b,i)=>{
+    await renderArticle(c,original,l.r,count,async(b,i)=>{
      if(stopped||c!==ptClient())throw Error('Раскладка остановлена');
      const url=URL.createObjectURL(b);urls.push(url);n++;
      const box=E('div','',dlg);E('p',l.p.offer_id+' · лист '+i+' · '+l.r.sheet+' · '+l.r.paper+' · '+dpi+' DPI',box);
@@ -1149,7 +1211,7 @@ let smallPanel=null,smallRun=null,smallDbPromise,smallMessage='',smallMessageCli
 const smallCutKey=c=>'fbsSmallCut:v1:'+c;
 function smallEnabled(r){return r?.smallLabels===true||(r?.smallLabels===undefined&&r?.sheet==='A4'&&r?.perSheet>1)}
 function smallLayoutRule(r){return validRule(r)&&smallEnabled(r)&&r.sheet==='A4'&&r.perSheet>1&&typeof window.stickerFbsGrid==='function'&&!!window.stickerFbsGrid(r)}
-function smallRule(r){return smallLayoutRule(r)&&r.pack%r.perSheet===0}
+function smallRule(r){return smallLayoutRule(r)&&!r.mixedSet&&r.pack%r.perSheet===0}
 function smallRuleReason(r){if(!smallLayoutRule(r))return 'Нужна многоместная раскладка А4: проверьте размеры и количество на листе.';return 'Комплект содержит неполный лист. Откройте очередь мелких наклеек и выберите «Сформировать без лишних наклеек».'}
 function smallRuleKey(r){return JSON.stringify([r.sheet,r.width,r.height,r.orientation,r.pack,r.perSheet,r.paper,smallEnabled(r)])}
 function smallCut(c){return 'white'}
@@ -1576,7 +1638,7 @@ async function smallGetOriginal(c,g){
  return o;
 }
 async function smallPrepareOriginal(c,o,r,cut,guard,progress=()=>{},dpi=smallDpi()){
- if(!smallRule(r)||!normalizeCutColor(cut))throw Error('Некорректное правило раскладки или цвет линий');
+ if(o.meta.mixedSet||!smallRule(r)||!normalizeCutColor(cut))throw Error('Некорректное правило раскладки или цвет линий');
  const {article,source,hash}=o,engine=smallScriptUrl(),k=smallCacheKey(c,article,cut,dpi,r);
  guard();
  progress('Проверяем базу готовых листов…');
@@ -1743,7 +1805,7 @@ async function smallOpen(c,g,cut){
 // Test uses the actual local registry, category rule and production cache, never an Ozon posting.
 let smallTestDialog=null,smallTestBusy=false;
 function smallTestRule(c,meta){
- const r=readRules(c)[categoryKey(meta.category||'')];
+ const r=setRule(meta,readRules(c)[categoryKey(meta.category||'')]);
  if(!meta.category)throw Error('У оригинала не назначена категория');
  if(!validRule(r))throw Error('Для категории «'+meta.category+'» не сохранено правило печати. Настройте её в разделе «Настройки печати по категориям».');
  if(!smallRule(r))throw Error('Категория «'+meta.category+'»: '+smallRuleReason(r));
@@ -2895,7 +2957,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
        const {saved}=await smallPrepareOriginal(c,original,x.r,articleCut(original.meta,cut.value),guard,progress,dpi);
        const blob=saved.blob;
        if(queueOnly)await add(blob,1,p.sheets);else for(let page=1;page<=p.sheets;page++)await add(blob,page);
-     }else await window.stickerRenderFbs(await correctedPrintSource(original.source,original.meta),x.r,p.pieces,add,{dpi,progress,...(smallLayoutRule(x.r)?{cut:articleCut(original.meta,cut.value)}:{})});
+     }else await renderArticle(c,original,x.r,p.pieces,add,{dpi,progress,...(smallLayoutRule(x.r)?{cut:articleCut(original.meta,cut.value)}:{})});
     }
     guard();if(rows.length!==v.total)throw Error('Количество сформированных листов не совпало с расчётом');
     job={id:Date.now()+'-'+Math.random().toString(36).slice(2),at:Date.now(),title,articles:v.a.map(x=>({article:x.m.article,quantity:x.q})),sheets:rows.length,dpi,printed:false,shared:0,downloaded:0};if(queueOnly)await saveParty();guard();complete=true;
@@ -2988,7 +3050,7 @@ async function libraryThumbnail(blob){
 }
 function libraryDownload(blob,filename){const url=URL.createObjectURL(blob),a=E('a','');a.href=url;a.download=filename||'original.png';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)}
 async function libraryReady(m,rules=readRules(m.client)){
- const c=m.client,cut=articleCut(m),dpi=smallDpi(),r=rules[categoryKey(m.category||'')];
+ const c=m.client,cut=articleCut(m),dpi=smallDpi(),r=setRule(m,rules[categoryKey(m.category||'')]);if(m.mixedSet)return r?'Набор · '+r.pack+' шт. · раскладка по запросу':'Ошибка состава набора';
  if(!validRule(r))return 'Нет правила печати';
  if(!smallRule(r))return 'Правило сохранено · PNG по запросу';
  if(!cut)return 'Выберите линии реза';
@@ -3148,6 +3210,7 @@ function openOriginalLibrary(){
  const toolbar=E('div','',top);toolbar.className='fbsLibraryFilters';
  const filterToggle=B(toolbar,'Фильтры и сортировка',()=>{filters.hidden=!filters.hidden;filterToggle.setAttribute('aria-expanded',String(!filters.hidden))});
  filterToggle.setAttribute('aria-expanded','false');
+ B(toolbar,'+ Набор наклеек',()=>openMixedSet(c,null,()=>load()));
  B(toolbar,'Управление базой',()=>{if(live()&&!manage.open){manage.showModal();updateStorage()}});
  const filters=E('div','',top);filters.className='fbsLibraryFilters';filters.hidden=true;
  const cat=E('select','',filters);cat.setAttribute('aria-label','Категория');E('option','Все категории',cat).value='*';
@@ -3443,7 +3506,7 @@ function openOriginalLibrary(){
    const presence=E('small','Проверяем файл…',info),print=E('small','Проверяем PNG…',info);if(manifest&&libraryBackupState(m,manifest)!=='Есть в реестре копии')E('small',libraryBackupState(m,manifest),info);
    B(info,'Открыть',detail);
    const related=lines.filter(l=>l.p.offer_id===m.article),r=libraryRules[categoryKey(m.category||'')];
-   const printButton=B(info,'Распечатать',()=>{if(posts.length){openLibraryPrint(c,related.map(l=>({m:l.m,r:l.r,q:l.left})),related,()=>render(false))}else openLibraryPrint(c,[{m,r:readRules(c)[categoryKey(m.category||'')],q:1}])});
+   const printButton=B(info,'Распечатать',()=>{if(posts.length){openLibraryPrint(c,related.map(l=>({m:l.m,r:l.r,q:l.left})),related,()=>render(false))}else openLibraryPrint(c,[{m,r:setRule(m,readRules(c)[categoryKey(m.category||'')]),q:1}])});
    printButton.className='primary';printButton.disabled=posts.length?(!related.length||related.some(l=>!l.ready)):!validRule(r);
    if(posts.length){const full=fullLines.filter(l=>l.p.offer_id===m.article);if(!related.length)printButton.hidden=true;
     const again=B(info,related.length?'Повторная печать':'Распечатать',()=>{if(confirm('Подготовить полное количество товара из заказа? Статус заказа не изменится.'))openLibraryPrint(c,[{m,r,q:full.reduce((n,l)=>n+l.q,0)}])});again.className='primary';again.disabled=!full.length||full.some(l=>!l.ready);
@@ -3473,7 +3536,7 @@ function openOriginalLibrary(){
   if(loading||!live())return;loading=true;reload.disabled=true;
   try{
    const all=await dbRead('meta',c,true);if(!live())return;
-   entries=all.filter(m=>m.client===c&&m.key===key(c,m.article));updateStorage();
+   entries=all.filter(m=>m.client===c&&m.key===key(c,m.article)&&!m.setParent);updateStorage();
    const previous=cat.value;cat.replaceChildren();E('option','Все категории',cat).value='*';for(const name of [...new Set(entries.map(m=>m.category||''))].sort((a,b)=>a.localeCompare(b,'ru')))E('option',name||'Без категории',cat).value=name;cat.value=[...cat.options].some(o=>o.value===previous)?previous:'*';
    render(false);
   }catch(e){if(live())count.textContent=stats.textContent='Не удалось прочитать базу: '+e.message}finally{loading=false;reload.disabled=false}
@@ -3528,7 +3591,7 @@ async function openLibraryOriginal(c,initial,onChange){
  if(c!==ptClient()||c!==viewClient||document.querySelector('.fbsLibraryDetail[open]'))return;
  const dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog fbsLibraryDetail';dlg.setAttribute('aria-label','Оригинал '+initial.article);
  const head=E('div','',dlg);head.className='fbsBulkHead';E('h3','Оригинал товара',head);const close=B(head,'Закрыть ×',()=>{if(!working)dlg.close()});
- const title=E('p',initial.name||initial.article,dlg),metaInfo=E('p','Артикул '+initial.article,dlg);
+ const title=E('p',initial.name||initial.article,dlg),metaInfo=E('p','Артикул '+initial.article,dlg);B(dlg,initial.mixedSet?'Редактировать состав набора':'Создать набор из разных оригиналов',()=>{dlg.close();openMixedSet(c,initial,onChange)});
  const pictures=E('div','',dlg);pictures.className='fbsBulkPictures fbsLibraryCompare';
  const left=E('div','',pictures);E('small','Оригинал для печати',left);const original=E('img','',left);original.hidden=true;original.alt='Оригинальный эскиз';
  const right=E('div','',pictures);E('small','Первый слайд Ozon',right);const photo=E('img','',right);photo.hidden=true;photo.alt='Карточка Ozon';photo.dataset.fbsClient=c;photo.dataset.fbsArticle=initial.article;B(right,'Открыть фото Ozon',()=>showCardPhoto(c,initial.article,false));
@@ -3560,7 +3623,7 @@ async function openLibraryOriginal(c,initial,onChange){
  const guard=()=>{if(!live())throw Error('Магазин изменился или окно закрыто')};
  dlg.addEventListener('cancel',e=>{if(working)e.preventDefault()});
  dlg.addEventListener('close',()=>{closed=true;if(url)URL.revokeObjectURL(url);if(newUrl)URL.revokeObjectURL(newUrl);dlg.remove()},{once:true});
- function lock(on){working=on;close.disabled=on;picker.disabled=on||!blob;download.disabled=on||!blob;verify.disabled=on||!blob;replace.disabled=on||!blob||!selected;oldDownload.disabled=on;colorButton.disabled=on||!blob;cropButton.disabled=on||!blob;categoryButton.disabled=on||!blob;cutButton.disabled=on||!blob}
+ function lock(on){working=on;close.disabled=on;picker.disabled=on||!blob||!!m.mixedSet;download.disabled=on||!blob;verify.disabled=on||!blob;replace.disabled=on||!blob||!selected||!!m.mixedSet;oldDownload.disabled=on;colorButton.disabled=on||!blob||!!m.mixedSet;cropButton.disabled=on||!blob||!!m.mixedSet;categoryButton.disabled=on||!blob||!!m.mixedSet;cutButton.disabled=on||!blob}
  async function load(){
   lock(true);
   try{
