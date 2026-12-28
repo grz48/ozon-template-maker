@@ -7,7 +7,7 @@ async function runTests(core,normalize,sig,render){
  const normalizePrintColor=()=>({}),printColorSignature=x=>x?'color':'',normalizeCutColor=v=>v||'',cropRect=(w,h)=>({w,h}),colorCanvas=(c,b)=>calls.push(['correction',b.width,b.height]);
  const createImageBitmap=async()=>({width:200,height:100,close(){closed++}});
  const ctx={save(){},restore(){},fillRect(...a){calls.push(['fill',...a])},beginPath(){},rect(){},clip(){},translate(...a){calls.push(['translate',...a])},rotate(...a){calls.push(['rotate',...a])},drawImage(...a){calls.push(['draw',...a.slice(1)])}};
- const document={createElement(){canvasCount++;return lastCanvas={width:0,height:0,getContext:()=>ctx,toBlob:fn=>fn({size:1,type:'image/png',w:lastCanvas.width,h:lastCanvas.height})}}};
+ const document={createElement(){canvasCount++;lastCanvas={width:0,height:0,getContext:()=>ctx,toBlob:fn=>fn({size:1,type:'image/png',w:lastCanvas.width,h:lastCanvas.height})};ctx.canvas=lastCanvas;return lastCanvas}};
 `;
  const cases=String.raw`
  const p={fit:'cover',scale:1,x:0,y:0,rotation:0};
@@ -27,6 +27,23 @@ async function runTests(core,normalize,sig,render){
  const out=await correctedPrintSource(source,{printPosition:p},{width:7,height:10},300);check(out.w===826&&out.h===1181&&closed===1&&lastCanvas.width===1,'target size and release canvas');
  check(calls.some(x=>x[0]==='draw')&&calls.some(x=>x[0]==='fill'),'actual render uses draw and white background');
  calls=[];await correctedPrintSource(source,{printColor:{enabled:true},printPosition:p},{width:7,height:10},300);check(calls[0][0]==='correction'&&calls.some(x=>x[0]==='draw'),'color before positioning');
+ const portrait={sheet:'A3',perSheet:1,width:29.7,height:42},landscape={...portrait,width:42,height:29.7};
+ const b=printPositionReserve(3507,4960,p,portrait),h=printPositionReserve(4960,3507,p,landscape);
+ check(b.mm===5&&b.x===h.y&&b.y===h.x&&b.iw===h.ih&&b.ih===h.iw,'A3 protection defaults and orientation');
+ check(b.x>0&&b.y>0&&Math.abs(b.iw/3507-b.ih/4960)<.0003,'proportional inner composition');
+ check(b.x+b.iw+b.right===3507&&b.y+b.ih+b.bottom===4960,'entire raster covered by composition and bleed');
+ check(printPositionReserve(3507,4960,{...p,guardMm:0},portrait).mm===0,'disable protection');
+ check(printPositionReserve(3507,4960,p,{...portrait,width:29}).mm===0&&printPositionReserve(2480,3507,p,{sheet:'A4',perSheet:1,width:21,height:29.7}).mm===0,'other formats unchanged');
+ check(printPositionReserve(3507,4960,{...p,guardMm:10},portrait).x>b.x,'adjustable reserve');
+ check(normalizePrintPosition({...p,guardMm:7}).guardMm===7,'save reserve');
+ bad=false;try{normalizePrintPosition({...p,guardMm:11})}catch{bad=true}check(bad,'invalid reserve');
+ check(printTransformSignature({printPosition:{...p,guardMm:0}})!==printTransformSignature({printPosition:{...p,guardMm:5}}),'reserve invalidates transform signature');
+ calls=[];const a3=await correctedPrintSource(source,{printPosition:{...p,x:.02}},portrait,300);
+ check(a3.w===3507&&a3.h===4960,'protected output remains exact A3 raster');
+ check(calls.filter(x=>x[0]==='draw').length===5,'one composition draw and four edge extensions');
+ check(calls.some(x=>x[0]==='translate'&&x[1]===b.x&&x[2]===b.y),'composition drawn in reserve');
+ calls=[];await correctedPrintSource(source,{printPosition:{...p,guardMm:0}},portrait,300);
+ check(calls.filter(x=>x[0]==='draw').length===1,'disabled protection is original render');
  return n;
 `;
  return new Function('return (async()=>{'+mock+core+normalize+sig+render+cases+'})();')();
