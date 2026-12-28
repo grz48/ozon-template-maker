@@ -199,7 +199,7 @@ async function editPrintPosition(file,meta,r,title='Положение и мас
   const ctx=canvas.getContext('2d');const info=E('p','',dlg);info.style='font-size:12px;margin:6px 0';
   const fit=E('select','',dlg);fit.style='width:100%;margin:0';for(const [v,t] of [['legacy','Стандартная раскладка (как раньше)'],['cover','Заполнить без полей'],['contain','Уместить целиком'],['width','По ширине'],['height','По высоте']])E('option',t,fit).value=v;
   let reserveSelect=null;
-  if(a3){E('small','Защита от увеличения Epson при печати без полей. Края расширяются цветом изображения; пунктир — граница сохранённой композиции, не линия печати. Точный запас зависит от принтера.',dlg);reserveSelect=E('select','',dlg);reserveSelect.style='width:100%';for(const mm of [0,2,3,5,7,10])E('option',mm?'Запас по короткой стороне: '+mm+' мм':'Без компенсации',reserveSelect).value=String(mm);reserveSelect.onchange=()=>change(()=>{p.guardMm=Number(reserveSelect.value)})}
+  if(a3){E('small','Защита от увеличения Epson при печати без полей. Края расширяются цветом изображения; пунктир — граница сохранённой композиции, не линия печати. Точный запас зависит от принтера.',dlg);reserveSelect=E('select','',dlg);reserveSelect.style='width:100%';for(const mm of [0,1,2,3,4,5,6,7,8,9,10])E('option',mm?'Запас по короткой стороне: '+mm+' мм':'Без компенсации',reserveSelect).value=String(mm);reserveSelect.onchange=()=>change(()=>{p.guardMm=Number(reserveSelect.value)})}
   const slider=E('input','',dlg);slider.type='range';slider.min='10';slider.max='500';slider.step='1';slider.style='width:100%;margin:5px 0';slider.setAttribute('aria-label','Масштаб в процентах');
   const controls=E('div','',dlg);controls.style='display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px';
   const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
@@ -3198,6 +3198,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
       if(!Number.isSafeInteger(copies)||copies<1||rows.length+copies>200||bytes+extra>1024*1024*1024)throw Error('Предел партии: 200 листов или 1 ГиБ уникальных PNG. Разделите партию.');
       bytes+=extra;const id=index+1,name=String(x.m.article).replace(/[^a-zA-Z0-9_-]/g,'_')+'_'+id+'.png',url=URL.createObjectURL(blob);
       const box=E('div','',output);box.className='fbsLine';E('p',x.m.article+(smallLayoutRule(x.r)?' · линия: '+cutLabel(articleCut(original.meta,cut.value)):'')+' · '+(copies>1?'Один эскиз · '+copies+' копий':'Лист '+page)+' · '+x.r.sheet+' · '+dpi+' DPI · '+librarySize(blob.size),box);
+      if(fullA3Position(x.r)&&original.meta.printPosition){const mm=normalizePrintPosition(original.meta.printPosition).guardMm??5;E('small',mm?'А3 · компенсация без полей '+mm+' мм по короткой стороне · расширение краёв уже включено в PNG':'А3 · компенсация без полей отключена',box)}
       const im=E('img','',box);im.src=url;im.loading='lazy';im.alt='Лист '+id;im.classList.add('fbsSheetPreview');im.style.maxHeight='420px';
       const actions=E('div','',box);actions.className='fbsActions';
       const row={id,name,blob,url,sheet:x.r.sheet,article:x.m.article};
