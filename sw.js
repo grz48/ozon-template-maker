@@ -1,5 +1,5 @@
-const CACHE='ozon-maker-v22356-fbs938-position';
-const FILES=['./index.html','./fbs-orders.js?v=93.8','./audit-staging-test.js?v=4','./sticker-layout.js?v=20','./yandex-names-backup.js?v=9','./manifest.webmanifest','./icon192.png','./icon512.png'];
+const CACHE='ozon-maker-v22357-fbs939-general-epson';
+const FILES=['./index.html','./fbs-orders.js?v=93.9','./audit-staging-test.js?v=4','./sticker-layout.js?v=20','./yandex-names-backup.js?v=9','./manifest.webmanifest','./icon192.png','./icon512.png'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES.map(url=>new Request(new URL(url,self.registration.scope),{cache:'reload'})))).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('ozon-maker-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',e=>{
