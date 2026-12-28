@@ -139,7 +139,8 @@ async function openMixedSet(c,initial,onChange=()=>{},presetArticle=''){
 function normalizePrintPosition(v){
  if(v==null)return null;
  if(!['cover','contain','width','height'].includes(v.fit)||![0,90,180,270].includes(v.rotation)||![v.scale,v.x,v.y].every(Number.isFinite)||v.scale<.1||v.scale>5||Math.abs(v.x)>2||Math.abs(v.y)>2)throw Error('Некорректное положение изображения');
- return {fit:v.fit,scale:Math.round(v.scale*10000)/10000,x:Math.round(v.x*10000)/10000,y:Math.round(v.y*10000)/10000,rotation:v.rotation};
+ if(v.guardMm!==undefined&&(!Number.isInteger(v.guardMm)||v.guardMm<0||v.guardMm>10))throw Error('Некорректный запас для печати без полей');
+ return {fit:v.fit,scale:Math.round(v.scale*10000)/10000,x:Math.round(v.x*10000)/10000,y:Math.round(v.y*10000)/10000,rotation:v.rotation,...(v.guardMm!==undefined?{guardMm:v.guardMm}:{})};
 }
 function printPositionGeometry(sw,sh,w,h,raw){
  const p=normalizePrintPosition(raw);if(!p||![sw,sh,w,h].every(n=>Number.isFinite(n)&&n>0))throw Error('Некорректные размеры позиционирования');
@@ -152,6 +153,36 @@ function paintPrintPosition(ctx,source,w,h,p){
  const g=printPositionGeometry(source.width,source.height,w,h,p);
  ctx.save();ctx.fillStyle='#fff';ctx.fillRect(0,0,w,h);ctx.beginPath();ctx.rect(0,0,w,h);ctx.clip();ctx.translate(g.cx,g.cy);ctx.rotate(g.rotation*Math.PI/180);ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';ctx.drawImage(source,-g.dw/2,-g.dh/2,g.dw,g.dh);ctx.restore();return g;
 }
+// A3 borderless printers can enlarge the submitted sheet. Keep the composed
+// picture inside an adjustable reserve and extend its edge pixels, not white borders.
+function fullA3Position(r){
+ return r?.sheet==='A3'&&r.perSheet===1&&Math.abs(Math.min(r.width,r.height)-29.7)<.001&&Math.abs(Math.max(r.width,r.height)-42)<.001;
+}
+function printPositionReserve(w,h,p,r){
+ const mm=fullA3Position(r)?(p.guardMm??5):0;
+ const scale=1-2*mm/297;
+ const iw=Math.max(1,Math.round(w*scale)),ih=Math.max(1,Math.round(h*scale));
+ const x=Math.floor((w-iw)/2),y=Math.floor((h-ih)/2);
+ return {mm,x,y,iw,ih,right:w-x-iw,bottom:h-y-ih};
+}
+function paintProtectedPrintPosition(ctx,source,w,h,raw,r){
+ const p=normalizePrintPosition(raw),b=printPositionReserve(w,h,p,r);
+ if(!b.mm)return {...paintPrintPosition(ctx,source,w,h,p),reserve:b};
+ const {x,y,iw,ih,right,bottom}=b;
+ ctx.save();ctx.translate(x,y);
+ const g=paintPrintPosition(ctx,source,iw,ih,p);
+ ctx.restore();
+ // Self-copy uses a snapshot of the canvas. First extend top/bottom, then
+ // extend the sides over the whole height (including the four corners).
+ ctx.save();ctx.imageSmoothingEnabled=false;
+ const c=ctx.canvas;
+ if(y)ctx.drawImage(c,x,y,iw,1,x,0,iw,y);
+ if(bottom)ctx.drawImage(c,x,y+ih-1,iw,1,x,y+ih,iw,bottom);
+ if(x)ctx.drawImage(c,x,0,1,h,0,0,x,h);
+ if(right)ctx.drawImage(c,x+iw-1,0,1,h,x+iw,0,right,h);
+ ctx.restore();
+ return {...g,reserve:b};
+}
 function printPositionSize(r,dpi){
  if(!r||![r.width,r.height].every(n=>Number.isFinite(n)&&n>0)||![300,360,400,600].includes(dpi))throw Error('Сначала настройте физический размер печати');
  const w=Math.trunc(r.width*10*dpi/25.4),h=Math.trunc(r.height*10*dpi/25.4);if(w<1||h<1||w*h>75000000)throw Error('Слишком большой растр позиционирования');return {w,h};
@@ -160,13 +191,15 @@ async function editPrintPosition(file,meta,r,title='Положение и мас
  const target=printPositionSize(r,300),source=await correctedPrintSource(file,{...meta,printPosition:null}),bitmap=await createImageBitmap(source);
  let dlg;
  try{return await new Promise(resolve=>{
-  const opened=normalizePrintPosition(meta.printPosition),defaults={fit:'cover',scale:1,x:0,y:0,rotation:0};let p={...(opened||defaults)},legacy=!opened,answer=null;
+  const opened=normalizePrintPosition(meta.printPosition),a3=fullA3Position(r),defaults={fit:'cover',scale:1,x:0,y:0,rotation:0,...(a3?{guardMm:5}:{})};let p={...defaults,...opened},legacy=!opened,answer=null;
   dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog';dlg.style='width:min(94vw,680px);max-height:92dvh;overflow:auto;box-sizing:border-box;padding:10px';
   const head=E('div','',dlg);head.className='fbsBulkHead';E('h3',title,head);B(head,'Отмена ×',()=>dlg.close());
   E('small','Двигайте одним пальцем, масштабируйте двумя. Рамка соответствует размеру изделия '+r.width+' × '+r.height+' см. Белые участки внутри рамки попадут в печать.',dlg);
   const canvas=E('canvas','',dlg),f=720/Math.max(target.w,target.h);canvas.width=Math.max(1,Math.round(target.w*f));canvas.height=Math.max(1,Math.round(target.h*f));canvas.style='display:block;width:auto;height:auto;max-width:100%;max-height:42dvh;touch-action:none;cursor:grab;margin:6px auto;outline:1px solid #9a8cff;background:white';
   const ctx=canvas.getContext('2d');const info=E('p','',dlg);info.style='font-size:12px;margin:6px 0';
   const fit=E('select','',dlg);fit.style='width:100%;margin:0';for(const [v,t] of [['legacy','Стандартная раскладка (как раньше)'],['cover','Заполнить без полей'],['contain','Уместить целиком'],['width','По ширине'],['height','По высоте']])E('option',t,fit).value=v;
+  let reserveSelect=null;
+  if(a3){E('small','Защита от увеличения Epson при печати без полей. Края расширяются цветом изображения; пунктир — граница сохранённой композиции, не линия печати. Точный запас зависит от принтера.',dlg);reserveSelect=E('select','',dlg);reserveSelect.style='width:100%';for(const mm of [0,1,2,3,4,5,6,7,8,9,10])E('option',mm?'Запас по короткой стороне: '+mm+' мм':'Без компенсации',reserveSelect).value=String(mm);reserveSelect.onchange=()=>change(()=>{p.guardMm=Number(reserveSelect.value)})}
   const slider=E('input','',dlg);slider.type='range';slider.min='10';slider.max='500';slider.step='1';slider.style='width:100%;margin:5px 0';slider.setAttribute('aria-label','Масштаб в процентах');
   const controls=E('div','',dlg);controls.style='display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px';
   const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
@@ -174,17 +207,18 @@ async function editPrintPosition(file,meta,r,title='Положение и мас
   function draw(){
    let covered=true;
    if(legacy){ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0,canvas.width,canvas.height)}
-   else covered=paintPrintPosition(ctx,bitmap,canvas.width,canvas.height,p).covered;
+   else {const g=paintProtectedPrintPosition(ctx,bitmap,canvas.width,canvas.height,p,r);covered=g.covered;const b=g.reserve;if(b.mm){ctx.save();ctx.strokeStyle='#ffb000';ctx.lineWidth=1;ctx.setLineDash([5,4]);ctx.strokeRect(b.x+.5,b.y+.5,b.iw-1,b.ih-1);ctx.restore()}}
+   if(reserveSelect){reserveSelect.value=String(p.guardMm??5);reserveSelect.disabled=legacy;}
    info.textContent=legacy?'Стандартная раскладка (как раньше)':Math.round(p.scale*100)+'% · X '+(p.x*100).toFixed(1)+'% · Y '+(p.y*100).toFixed(1)+'% · '+p.rotation+'°'+(covered?' · без полей':' · есть белые поля');
    slider.value=String(Math.round(p.scale*100));fit.value=legacy?'legacy':p.fit;
   }
-  fit.onchange=()=>{if(fit.value==='legacy'){p={...defaults};legacy=true;draw()}else change(()=>{p={...defaults,fit:fit.value,rotation:p.rotation}})};
+  fit.onchange=()=>{if(fit.value==='legacy'){p={...defaults};legacy=true;draw()}else change(()=>{p={...defaults,fit:fit.value,rotation:p.rotation,...(a3?{guardMm:p.guardMm??5}:{})}})};
   slider.oninput=()=>change(()=>{p.scale=Number(slider.value)/100});
   B(controls,'−',()=>change(()=>{p.scale/=1.1}));B(controls,'По центру',()=>change(()=>{p.x=p.y=0}));B(controls,'+',()=>change(()=>{p.scale*=1.1}));
   B(controls,'←',()=>change(()=>{p.x-=.02}));B(controls,'↑',()=>change(()=>{p.y-=.02}));B(controls,'→',()=>change(()=>{p.x+=.02}));
   B(controls,'↶ 90°',()=>change(()=>{p.rotation=(p.rotation+270)%360}));B(controls,'↓',()=>change(()=>{p.y+=.02}));B(controls,'90° ↷',()=>change(()=>{p.rotation=(p.rotation+90)%360}));
   const points=new Map();let start=null;
-  const point=e=>{const b=canvas.getBoundingClientRect();return {x:(e.clientX-b.left)/b.width,y:(e.clientY-b.top)/b.height,px:e.clientX,py:e.clientY}};
+  const point=e=>{const b=canvas.getBoundingClientRect(),q=printPositionReserve(canvas.width,canvas.height,p,r);return {x:((e.clientX-b.left)/b.width*canvas.width-q.x)/q.iw,y:((e.clientY-b.top)/b.height*canvas.height-q.y)/q.ih,px:e.clientX,py:e.clientY}};
   const measure=()=>{const a=[...points.values()],u=a[0],v=a[1];return v?{x:(u.x+v.x)/2,y:(u.y+v.y)/2,d:Math.hypot(u.px-v.px,u.py-v.py)}:u?{x:u.x,y:u.y,d:0}:null};
   function begin(){const q=measure();start=q?{...q,p:{...p}}:null}
   canvas.onpointerdown=e=>{if(e.button!==0||points.size>=2)return;e.preventDefault();points.set(e.pointerId,point(e));canvas.setPointerCapture?.(e.pointerId);begin()};
@@ -192,7 +226,7 @@ async function editPrintPosition(file,meta,r,title='Положение и мас
   const end=e=>{points.delete(e.pointerId);begin()};canvas.onpointerup=end;canvas.onpointercancel=end;canvas.onlostpointercapture=end;
   canvas.addEventListener('wheel',e=>{e.preventDefault();const q=point(e);change(()=>{const z=clamp(p.scale*Math.exp(-e.deltaY*.002),.1,5),ratio=z/p.scale;p.x=q.x-.5-(q.x-.5-p.x)*ratio;p.y=q.y-.5-(q.y-.5-p.y)*ratio;p.scale=z})},{passive:false});
   const footer=E('div','',dlg);footer.style='display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-top:8px';
-  B(footer,'↺ Как было',()=>{p={...(opened||defaults)};legacy=!opened;draw()});B(footer,'Стандарт',()=>{p={...defaults};legacy=true;draw()});
+  B(footer,'↺ Как было',()=>{p={...defaults,...opened};legacy=!opened;draw()});B(footer,'Стандарт',()=>{p={...defaults};legacy=true;draw()});
   const save=B(footer,'Сохранить положение',()=>{answer={position:legacy?null:normalizePrintPosition(p)};dlg.close()});save.className='primary';save.style='grid-column:1/-1';
   dlg.addEventListener('close',()=>{canvas.width=canvas.height=1;dlg.remove();resolve(answer)},{once:true});dlg.showModal();draw();
  })}finally{bitmap.close();if(dlg?.isConnected)dlg.remove()}
@@ -330,7 +364,7 @@ async function correctedPrintSource(source,meta,r=null,dpi=300){
  try{
   let image=bitmap;
   if(crop||color){const rect=cropRect(bitmap.width,bitmap.height,crop);canvas=document.createElement('canvas');canvas.width=rect.w;canvas.height=rect.h;colorCanvas(canvas,bitmap,meta.printColor,rect);image=canvas}
-  if(position){const size=printPositionSize(r,dpi);out=document.createElement('canvas');out.width=size.w;out.height=size.h;paintPrintPosition(out.getContext('2d'),image,size.w,size.h,position);image=out}
+  if(position){const size=printPositionSize(r,dpi);out=document.createElement('canvas');out.width=size.w;out.height=size.h;paintProtectedPrintPosition(out.getContext('2d'),image,size.w,size.h,position,r);image=out}
   const blob=await new Promise(resolve=>image.toBlob(resolve,'image/png'));if(!blob?.size)throw Error('Не удалось применить настройки печати');return blob;
  }finally{bitmap.close();if(canvas)canvas.width=canvas.height=1;if(out)out.width=out.height=1}
 }
@@ -3164,6 +3198,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
       if(!Number.isSafeInteger(copies)||copies<1||rows.length+copies>200||bytes+extra>1024*1024*1024)throw Error('Предел партии: 200 листов или 1 ГиБ уникальных PNG. Разделите партию.');
       bytes+=extra;const id=index+1,name=String(x.m.article).replace(/[^a-zA-Z0-9_-]/g,'_')+'_'+id+'.png',url=URL.createObjectURL(blob);
       const box=E('div','',output);box.className='fbsLine';E('p',x.m.article+(smallLayoutRule(x.r)?' · линия: '+cutLabel(articleCut(original.meta,cut.value)):'')+' · '+(copies>1?'Один эскиз · '+copies+' копий':'Лист '+page)+' · '+x.r.sheet+' · '+dpi+' DPI · '+librarySize(blob.size),box);
+      if(fullA3Position(x.r)&&original.meta.printPosition){const mm=normalizePrintPosition(original.meta.printPosition).guardMm??5;E('small',mm?'А3 · компенсация без полей '+mm+' мм по короткой стороне · расширение краёв уже включено в PNG':'А3 · компенсация без полей отключена',box)}
       const im=E('img','',box);im.src=url;im.loading='lazy';im.alt='Лист '+id;im.classList.add('fbsSheetPreview');im.style.maxHeight='420px';
       const actions=E('div','',box);actions.className='fbsActions';
       const row={id,name,blob,url,sheet:x.r.sheet,article:x.m.article};
