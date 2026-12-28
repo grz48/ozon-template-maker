@@ -64,10 +64,10 @@ async function setPartBlob(c,m,p){const a=setMemberArticle(m.article,p.id),k=key
 async function renderMixedSet(c,o,r,count,onPage,options){
  const m=o.meta,q=count/r.pack,p=mixedSetPlan(m,q,r);if(typeof window.stickerRenderMixedFbs!=='function')throw Error('Обновите модуль раскладки');
  const list=[...m.mixedSet.parts,...(m.mixedSet.fill.mode==='other'?[m.mixedSet.fill.part]:[])],sources=[];
- for(const part of list){if(c!==ptClient()||window.backupRestoring)throw Error('Магазин изменился');sources.push(await correctedPrintSource(await setPartBlob(c,m,part),part))}
+ for(const part of list){if(c!==ptClient()||window.backupRestoring)throw Error('Магазин изменился');sources.push(await correctedPrintSource(await setPartBlob(c,m,part),part,r,options?.dpi||300))}
  await window.stickerRenderMixedFbs(sources,p.slots,r,onPage,options);
 }
-async function renderArticle(c,o,r,count,onPage,options){if(o.meta.mixedSet)return renderMixedSet(c,o,r,count,onPage,options);return window.stickerRenderFbs(await correctedPrintSource(o.source,o.meta),r,count,onPage,options)}
+async function renderArticle(c,o,r,count,onPage,options){if(o.meta.mixedSet)return renderMixedSet(c,o,r,count,onPage,options);return window.stickerRenderFbs(await correctedPrintSource(o.source,o.meta,r,options?.dpi||300),r,count,onPage,options)}
 async function openMixedSet(c,initial,onChange=()=>{},presetArticle=''){
  if(c!==ptClient()||c!==viewClient||libraryWriting||smallRun||libraryPrintDialog||smallTestDialog||window.backupRestoring||document.querySelector('.fbsSetEditor[open]'))return;
  const d=E('dialog','',document.body);d.className='fbsLibraryDialog fbsSetEditor';let working=false,rows=[],urls=[],old=null,filler=null;
@@ -90,11 +90,11 @@ async function openMixedSet(c,initial,onChange=()=>{},presetArticle=''){
  const box=E('div','',body),fill=E('select','',body);for(const [v,t] of [['same','Заполнять свободные места дизайном из набора'],['other','Заполнять другим оригиналом'],['empty','Оставлять пустыми']])E('option',t,fill).value=v;
  const same=E('select','',body),external=E('input','',body);external.type='file';external.accept='image/*';external.hidden=true;external.style.display='none';const externalButton=B(body,'Выбрать дополнительный файл',()=>external.click());
  const extList=E('select','',body);E('option','Или выбрать оригинал из базы',extList).value='';
- const extStatus=E('small','',body);for(const field of [fill,same,extList])field.style='width:100%;max-width:100%;min-width:0;box-sizing:border-box;margin:0';const footer=E('div','',d);footer.style='flex-shrink:0;display:grid;gap:5px;border-top:1px solid var(--border,#485164);padding-top:8px';const summary=E('p','',footer),status=E('p','',footer);summary.style='font-size:13px;margin:0;overflow-wrap:anywhere';status.style='white-space:pre-wrap;font-size:12px;margin:0;max-height:64px;overflow:auto;overflow-wrap:anywhere';const buttons=E('div','',footer);buttons.style='display:grid;grid-template-columns:1fr 1fr;gap:6px';
- const save=B(buttons,'Сохранить',saveSet);save.className='primary';const preview=B(buttons,'Предпросмотр',async()=>{if(working)return;try{const {m,r}=draft();const q=prompt('Количество комплектов','1');if(q===null)return;const p=mixedSetPlan(m,Number(q),r);if(p.sheets>20)throw Error('Для предпросмотра максимум 20 листов');working=true;lock();const out=E('dialog','',document.body);out.className='fbsLibraryDialog';const links=[];B(out,'Закрыть',()=>out.close());out.addEventListener('close',()=>{links.forEach(u=>URL.revokeObjectURL(u));out.remove()},{once:true});E('p',p.pieces+' основных · '+p.extra+' дополнительных · '+p.sheets+' листов',out);out.showModal();const sources=[];for(const x of [...rows,...(fill.value==='other'?[filler]:[])])sources.push(await correctedPrintSource(x.file,x));await window.stickerRenderMixedFbs(sources,p.slots,r,async(blob,i)=>{if(!out.open)throw Error('Предпросмотр закрыт');const url=URL.createObjectURL(blob);links.push(url);const im=E('img','',out);im.src=url;im.style='width:100%;max-height:420px;object-fit:contain';E('p','Лист '+i,out)},{dpi:smallDpi(),cut:articleCut(initial)});}catch(e){status.textContent=e.message}finally{working=false;lock()}});
+ const extStatus=E('small','',body);const fillerPosition=B(body,'Масштаб дополнительного оригинала',async()=>{if(working||!filler)return;working=true;lock();try{const {r}=draft(),v=await editPrintPosition(filler.file,filler,r,'Положение дополнительного оригинала');guard();if(v!==null)filler.printPosition=v.position}catch(e){status.textContent=e.message}finally{working=false;update()}});for(const field of [fill,same,extList])field.style='width:100%;max-width:100%;min-width:0;box-sizing:border-box;margin:0';const footer=E('div','',d);footer.style='flex-shrink:0;display:grid;gap:5px;border-top:1px solid var(--border,#485164);padding-top:8px';const summary=E('p','',footer),status=E('p','',footer);summary.style='font-size:13px;margin:0;overflow-wrap:anywhere';status.style='white-space:pre-wrap;font-size:12px;margin:0;max-height:64px;overflow:auto;overflow-wrap:anywhere';const buttons=E('div','',footer);buttons.style='display:grid;grid-template-columns:1fr 1fr;gap:6px';
+ const save=B(buttons,'Сохранить',saveSet);save.className='primary';const preview=B(buttons,'Предпросмотр',async()=>{if(working)return;try{const {m,r}=draft();const q=prompt('Количество комплектов','1');if(q===null)return;const p=mixedSetPlan(m,Number(q),r);if(p.sheets>20)throw Error('Для предпросмотра максимум 20 листов');working=true;lock();const out=E('dialog','',document.body);out.className='fbsLibraryDialog';const links=[];B(out,'Закрыть',()=>out.close());out.addEventListener('close',()=>{links.forEach(u=>URL.revokeObjectURL(u));out.remove()},{once:true});E('p',p.pieces+' основных · '+p.extra+' дополнительных · '+p.sheets+' листов',out);out.showModal();const sources=[];for(const x of [...rows,...(fill.value==='other'?[filler]:[])])sources.push(await correctedPrintSource(x.file,x,r,smallDpi()));await window.stickerRenderMixedFbs(sources,p.slots,r,async(blob,i)=>{if(!out.open)throw Error('Предпросмотр закрыт');const url=URL.createObjectURL(blob);links.push(url);const im=E('img','',out);im.src=url;im.style='width:100%;max-height:420px;object-fit:contain';E('p','Лист '+i,out)},{dpi:smallDpi(),cut:articleCut(initial)});}catch(e){status.textContent=e.message}finally{working=false;lock()}});
  const guard=()=>{if(!d.open||c!==ptClient()||c!==viewClient||window.backupRestoring)throw Error('Магазин или окно изменились')};
- function lock(){for(const e of d.querySelectorAll('input,select,button'))e.disabled=working;close.disabled=working;save.disabled=preview.disabled=working||!rows.length;applyAll.disabled=working||!rows.length;add.disabled=working||rows.length>=50;lookup.hidden=!!initial}
- function update(){const prev=same.value;same.replaceChildren();for(const x of rows)E('option',x.name,same).value=x.id;if(rows.some(x=>x.id===prev))same.value=prev;same.hidden=fill.value!=='same';externalButton.hidden=extList.hidden=extStatus.hidden=fill.value!=='other';added.textContent=rows.length?'✓ Добавлено оригиналов: '+rows.length:'Пока нет оригиналов';add.textContent=rows.length?'+ Добавить ещё изображения':'+ Добавить изображения';extStatus.textContent=filler?'Дополнительный: '+filler.name:'Выберите дополнительный оригинал';try{const {m,r}=draft();const p=mixedSetPlan(m,1,r);summary.textContent=rows.length+' дизайнов · '+p.pieces+' в комплекте · '+p.sheets+' листов · '+p.extra+' дополнительных · '+p.empty+' пустых'}catch(e){summary.textContent=e.message}lock()}
+ function lock(){for(const e of d.querySelectorAll('input,select,button'))e.disabled=working;close.disabled=working;save.disabled=preview.disabled=working||!rows.length;applyAll.disabled=working||!rows.length;fillerPosition.disabled=working||!filler;add.disabled=working||rows.length>=50;lookup.hidden=!!initial}
+ function update(){const prev=same.value;same.replaceChildren();for(const x of rows)E('option',x.name,same).value=x.id;if(rows.some(x=>x.id===prev))same.value=prev;same.hidden=fill.value!=='same';externalButton.hidden=extList.hidden=extStatus.hidden=fillerPosition.hidden=fill.value!=='other';added.textContent=rows.length?'✓ Добавлено оригиналов: '+rows.length:'Пока нет оригиналов';add.textContent=rows.length?'+ Добавить ещё изображения':'+ Добавить изображения';extStatus.textContent=filler?'Дополнительный: '+filler.name:'Выберите дополнительный оригинал';try{const {m,r}=draft();const p=mixedSetPlan(m,1,r);summary.textContent=rows.length+' дизайнов · '+p.pieces+' в комплекте · '+p.sheets+' листов · '+p.extra+' дополнительных · '+p.empty+' пустых'}catch(e){summary.textContent=e.message}lock()}
  function render(){box.replaceChildren();for(const x of rows){
  const row=E('div','',box);row.style='display:grid;grid-template-columns:54px minmax(0,1fr) 64px;gap:6px;align-items:center;padding:7px 0;border-bottom:1px solid var(--border,#485164)';
  const im=E('img','',row);im.src=x.url;im.style='width:54px;height:76px;object-fit:contain';const info=E('div','',row);info.style='min-width:0';E('strong',x.name,info).style='display:block;font-size:13px;overflow-wrap:anywhere';
@@ -106,10 +106,11 @@ async function openMixedSet(c,initial,onChange=()=>{},presetArticle=''){
  replace.onchange=async()=>{if(working||!replace.files[0])return;working=true;lock();try{const n=await makePart(replace.files[0]);guard();Object.assign(x,n,{qty:x.qty})}catch(e){status.textContent=e.message}finally{working=false;render()}};
  action('✂','Обрезка '+x.name,async()=>{if(working)return;working=true;lock();try{const v=await editPrintCrop(x.file,x.printCrop,x.name);guard();if(v!==null)x.printCrop=v.crop}catch(e){status.textContent=e.message}finally{working=false;update()}});
  action('Цвет','Цветокоррекция '+x.name,async()=>{if(working)return;working=true;lock();try{const v=await editPrintColor(x.file,x.printColor,x.name,x.printCrop);guard();if(v!==null)x.printColor=v}catch(e){status.textContent=e.message}finally{working=false;update()}});
+ action('Масштаб','Положение '+x.name,async()=>{if(working)return;working=true;lock();try{const {r}=draft();const v=await editPrintPosition(x.file,x,r,'Положение · '+x.name);guard();if(v!==null)x.printPosition=v.position}catch(e){status.textContent=e.message}finally{working=false;update()}});
  action('×','Удалить '+x.name,()=>{rows=rows.filter(v=>v!==x);render()});
  }update()}
- async function makePart(file,meta={}){if(!file?.size||!file.type.startsWith('image/'))throw Error('Выберите изображение');const im=await createImageBitmap(file);im.close();const url=URL.createObjectURL(file);urls.push(url);return {id:crypto.randomUUID(),name:file.name||meta.filename||'Оригинал',qty:1,file,url,sha256:await originalHash(file),printCrop:meta.printCrop||null,printColor:meta.printColor||null}}
- function part(x){return {id:x.id,name:x.name,qty:x.qty,sha256:x.sha256,printCrop:x.printCrop||null,printColor:x.printColor||null}}
+ async function makePart(file,meta={}){if(!file?.size||!file.type.startsWith('image/'))throw Error('Выберите изображение');const im=await createImageBitmap(file);im.close();const url=URL.createObjectURL(file);urls.push(url);return {id:crypto.randomUUID(),name:file.name||meta.filename||'Оригинал',qty:1,file,url,sha256:await originalHash(file),printCrop:meta.printCrop||null,printColor:meta.printColor||null,printPosition:normalizePrintPosition(meta.printPosition)}}
+ function part(x){return {id:x.id,name:x.name,qty:x.qty,sha256:x.sha256,printCrop:x.printCrop||null,printColor:x.printColor||null,...(x.printPosition?{printPosition:normalizePrintPosition(x.printPosition)}:{})}}
  function draft(){const base=cat.value?(cat.value===old?.category&&old?.mixedSet?old.mixedSet.rule:readRules(c)[categoryKey(cat.value)]):null;if(!smallLayoutRule(base))throw Error('Выберите категорию с корректной раскладкой А4');const rule={...base,pack:rows.reduce((n,x)=>n+x.qty,0),mixedSet:true},v={version:1,rule,parts:rows.map(part),fill:fill.value==='same'?{mode:'same',id:same.value}:fill.value==='other'?{mode:'other',part:filler?part(filler):null}:{mode:'empty'}};return {m:{mixedSet:v},r:rule}}
  pick.onchange=async()=>{if(working)return;working=true;lock();try{for(const file of pick.files){if(rows.length>=50)throw Error('Максимум 50 дизайнов');const item=await makePart(file);guard();rows.push(item)}}catch(e){status.textContent=e.message}finally{working=false;pick.value='';render()}};
  external.onchange=async()=>{if(working)return;working=true;lock();try{if(external.files[0])filler=await makePart(external.files[0]);guard()}catch(e){status.textContent=e.message}finally{working=false;update()}};
@@ -134,12 +135,75 @@ async function openMixedSet(c,initial,onChange=()=>{},presetArticle=''){
  }catch(e){status.textContent=e.message;save.hidden=true;preview.hidden=true}finally{working=false;render();if(old?.mixedSet?.fill.mode==='same')same.value=old.mixedSet.fill.id;update()}
 }
 
-function printSettingsKey(meta){return JSON.stringify([normalizePrintColor(meta?.printColor),normalizePrintCrop(meta?.printCrop),meta?.category||'',Number(meta?.categoryChangedAt)||0,normalizeCutColor(meta?.printCut),meta?.mixedSet||null])}
+
+function normalizePrintPosition(v){
+ if(v==null)return null;
+ if(!['cover','contain','width','height'].includes(v.fit)||![0,90,180,270].includes(v.rotation)||![v.scale,v.x,v.y].every(Number.isFinite)||v.scale<.1||v.scale>5||Math.abs(v.x)>2||Math.abs(v.y)>2)throw Error('Некорректное положение изображения');
+ return {fit:v.fit,scale:Math.round(v.scale*10000)/10000,x:Math.round(v.x*10000)/10000,y:Math.round(v.y*10000)/10000,rotation:v.rotation};
+}
+function printPositionGeometry(sw,sh,w,h,raw){
+ const p=normalizePrintPosition(raw);if(!p||![sw,sh,w,h].every(n=>Number.isFinite(n)&&n>0))throw Error('Некорректные размеры позиционирования');
+ const turn=p.rotation%180!==0,rw=turn?sh:sw,rh=turn?sw:sh;
+ const sx=w/rw,sy=h/rh,base=p.fit==='cover'?Math.max(sx,sy):p.fit==='contain'?Math.min(sx,sy):p.fit==='width'?sx:sy;
+ const scale=base*p.scale,dw=sw*scale,dh=sh*scale,cx=w*(.5+p.x),cy=h*(.5+p.y),bw=rw*scale,bh=rh*scale;
+ return {cx,cy,dw,dh,rotation:p.rotation,covered:cx-bw/2<=.001&&cy-bh/2<=.001&&cx+bw/2>=w-.001&&cy+bh/2>=h-.001};
+}
+function paintPrintPosition(ctx,source,w,h,p){
+ const g=printPositionGeometry(source.width,source.height,w,h,p);
+ ctx.save();ctx.fillStyle='#fff';ctx.fillRect(0,0,w,h);ctx.beginPath();ctx.rect(0,0,w,h);ctx.clip();ctx.translate(g.cx,g.cy);ctx.rotate(g.rotation*Math.PI/180);ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';ctx.drawImage(source,-g.dw/2,-g.dh/2,g.dw,g.dh);ctx.restore();return g;
+}
+function printPositionSize(r,dpi){
+ if(!r||![r.width,r.height].every(n=>Number.isFinite(n)&&n>0)||![300,360,400,600].includes(dpi))throw Error('Сначала настройте физический размер печати');
+ const w=Math.trunc(r.width*10*dpi/25.4),h=Math.trunc(r.height*10*dpi/25.4);if(w<1||h<1||w*h>75000000)throw Error('Слишком большой растр позиционирования');return {w,h};
+}
+async function editPrintPosition(file,meta,r,title='Положение и масштаб'){
+ const target=printPositionSize(r,300),source=await correctedPrintSource(file,{...meta,printPosition:null}),bitmap=await createImageBitmap(source);
+ let dlg;
+ try{return await new Promise(resolve=>{
+  const opened=normalizePrintPosition(meta.printPosition),defaults={fit:'cover',scale:1,x:0,y:0,rotation:0};let p={...(opened||defaults)},legacy=!opened,answer=null;
+  dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog';dlg.style='width:min(94vw,680px);max-height:92dvh;overflow:auto;box-sizing:border-box;padding:10px';
+  const head=E('div','',dlg);head.className='fbsBulkHead';E('h3',title,head);B(head,'Отмена ×',()=>dlg.close());
+  E('small','Двигайте одним пальцем, масштабируйте двумя. Рамка соответствует размеру изделия '+r.width+' × '+r.height+' см. Белые участки внутри рамки попадут в печать.',dlg);
+  const canvas=E('canvas','',dlg),f=720/Math.max(target.w,target.h);canvas.width=Math.max(1,Math.round(target.w*f));canvas.height=Math.max(1,Math.round(target.h*f));canvas.style='display:block;width:auto;height:auto;max-width:100%;max-height:42dvh;touch-action:none;cursor:grab;margin:6px auto;outline:1px solid #9a8cff;background:white';
+  const ctx=canvas.getContext('2d');const info=E('p','',dlg);info.style='font-size:12px;margin:6px 0';
+  const fit=E('select','',dlg);fit.style='width:100%;margin:0';for(const [v,t] of [['legacy','Стандартная раскладка (как раньше)'],['cover','Заполнить без полей'],['contain','Уместить целиком'],['width','По ширине'],['height','По высоте']])E('option',t,fit).value=v;
+  const slider=E('input','',dlg);slider.type='range';slider.min='10';slider.max='500';slider.step='1';slider.style='width:100%;margin:5px 0';slider.setAttribute('aria-label','Масштаб в процентах');
+  const controls=E('div','',dlg);controls.style='display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px';
+  const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
+  function change(fn){legacy=false;fn();p.scale=clamp(p.scale,.1,5);p.x=clamp(p.x,-2,2);p.y=clamp(p.y,-2,2);draw()}
+  function draw(){
+   let covered=true;
+   if(legacy){ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0,canvas.width,canvas.height)}
+   else covered=paintPrintPosition(ctx,bitmap,canvas.width,canvas.height,p).covered;
+   info.textContent=legacy?'Стандартная раскладка (как раньше)':Math.round(p.scale*100)+'% · X '+(p.x*100).toFixed(1)+'% · Y '+(p.y*100).toFixed(1)+'% · '+p.rotation+'°'+(covered?' · без полей':' · есть белые поля');
+   slider.value=String(Math.round(p.scale*100));fit.value=legacy?'legacy':p.fit;
+  }
+  fit.onchange=()=>{if(fit.value==='legacy'){p={...defaults};legacy=true;draw()}else change(()=>{p={...defaults,fit:fit.value,rotation:p.rotation}})};
+  slider.oninput=()=>change(()=>{p.scale=Number(slider.value)/100});
+  B(controls,'−',()=>change(()=>{p.scale/=1.1}));B(controls,'По центру',()=>change(()=>{p.x=p.y=0}));B(controls,'+',()=>change(()=>{p.scale*=1.1}));
+  B(controls,'←',()=>change(()=>{p.x-=.02}));B(controls,'↑',()=>change(()=>{p.y-=.02}));B(controls,'→',()=>change(()=>{p.x+=.02}));
+  B(controls,'↶ 90°',()=>change(()=>{p.rotation=(p.rotation+270)%360}));B(controls,'↓',()=>change(()=>{p.y+=.02}));B(controls,'90° ↷',()=>change(()=>{p.rotation=(p.rotation+90)%360}));
+  const points=new Map();let start=null;
+  const point=e=>{const b=canvas.getBoundingClientRect();return {x:(e.clientX-b.left)/b.width,y:(e.clientY-b.top)/b.height,px:e.clientX,py:e.clientY}};
+  const measure=()=>{const a=[...points.values()],u=a[0],v=a[1];return v?{x:(u.x+v.x)/2,y:(u.y+v.y)/2,d:Math.hypot(u.px-v.px,u.py-v.py)}:u?{x:u.x,y:u.y,d:0}:null};
+  function begin(){const q=measure();start=q?{...q,p:{...p}}:null}
+  canvas.onpointerdown=e=>{if(e.button!==0||points.size>=2)return;e.preventDefault();points.set(e.pointerId,point(e));canvas.setPointerCapture?.(e.pointerId);begin()};
+  canvas.onpointermove=e=>{if(!points.has(e.pointerId)||!start)return;points.set(e.pointerId,point(e));const q=measure(),g=start;change(()=>{const z=g.d>0&&q.d>0?clamp(g.p.scale*q.d/g.d,.1,5):g.p.scale,ratio=z/g.p.scale;p.scale=z;p.x=q.x-.5-(g.x-.5-g.p.x)*ratio;p.y=q.y-.5-(g.y-.5-g.p.y)*ratio})};
+  const end=e=>{points.delete(e.pointerId);begin()};canvas.onpointerup=end;canvas.onpointercancel=end;canvas.onlostpointercapture=end;
+  canvas.addEventListener('wheel',e=>{e.preventDefault();const q=point(e);change(()=>{const z=clamp(p.scale*Math.exp(-e.deltaY*.002),.1,5),ratio=z/p.scale;p.x=q.x-.5-(q.x-.5-p.x)*ratio;p.y=q.y-.5-(q.y-.5-p.y)*ratio;p.scale=z})},{passive:false});
+  const footer=E('div','',dlg);footer.style='display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-top:8px';
+  B(footer,'↺ Как было',()=>{p={...(opened||defaults)};legacy=!opened;draw()});B(footer,'Стандарт',()=>{p={...defaults};legacy=true;draw()});
+  const save=B(footer,'Сохранить положение',()=>{answer={position:legacy?null:normalizePrintPosition(p)};dlg.close()});save.className='primary';save.style='grid-column:1/-1';
+  dlg.addEventListener('close',()=>{canvas.width=canvas.height=1;dlg.remove();resolve(answer)},{once:true});dlg.showModal();draw();
+ })}finally{bitmap.close();if(dlg?.isConnected)dlg.remove()}
+}
+
+function printSettingsKey(meta){return JSON.stringify([normalizePrintColor(meta?.printColor),normalizePrintCrop(meta?.printCrop),meta?.category||'',Number(meta?.categoryChangedAt)||0,normalizeCutColor(meta?.printCut),meta?.mixedSet||null,normalizePrintPosition(meta?.printPosition)])}
 function printTransformSignature(meta){
  if(meta?.mixedSet)return JSON.stringify(['mixed-set-v1',meta.mixedSet,normalizeCutColor(meta.printCut)||'white']);
  const color=printColorSignature(meta?.printColor),crop=normalizePrintCrop(meta?.printCrop);
  // Preserve existing cache and party signatures for all articles without a crop.
- const base=crop?JSON.stringify(['crop-v1',crop,color]):color,cut=normalizeCutColor(meta?.printCut);return cut&&cut!=='white'?JSON.stringify(['cut-v1',base,cut]):base;
+ const base=crop?JSON.stringify(['crop-v1',crop,color]):color,cut=normalizeCutColor(meta?.printCut),pos=normalizePrintPosition(meta?.printPosition),sig=cut&&cut!=='white'?JSON.stringify(['cut-v1',base,cut]):base;return pos?JSON.stringify(['position-v1',sig,pos]):sig;
 }
 function cropRect(w,h,raw){
  const crop=normalizePrintCrop(raw);
@@ -260,15 +324,15 @@ function colorCanvas(canvas,source,raw,rect=null){
 function colorPreviewPixels(original,out,w,h,raw){
  colorTransformBlock(original,out,w,h,0,0,h,colorPixelEngine(raw));
 }
-async function correctedPrintSource(source,meta){
- const crop=normalizePrintCrop(meta.printCrop);if(!crop&&!printColorSignature(meta.printColor))return source;
- const bitmap=await createImageBitmap(source);let canvas;
+async function correctedPrintSource(source,meta,r=null,dpi=300){
+ const crop=normalizePrintCrop(meta.printCrop),position=normalizePrintPosition(meta.printPosition),color=printColorSignature(meta.printColor);if(!crop&&!color&&!position)return source;
+ const bitmap=await createImageBitmap(source);let canvas,out;
  try{
-  const rect=cropRect(bitmap.width,bitmap.height,crop);canvas=document.createElement('canvas');canvas.width=rect.w;canvas.height=rect.h;
-  colorCanvas(canvas,bitmap,meta.printColor,rect);
-  const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
-  if(!blob?.size)throw Error('Не удалось применить цветокоррекцию');return blob;
- }finally{bitmap.close();if(canvas)canvas.width=canvas.height=1}
+  let image=bitmap;
+  if(crop||color){const rect=cropRect(bitmap.width,bitmap.height,crop);canvas=document.createElement('canvas');canvas.width=rect.w;canvas.height=rect.h;colorCanvas(canvas,bitmap,meta.printColor,rect);image=canvas}
+  if(position){const size=printPositionSize(r,dpi);out=document.createElement('canvas');out.width=size.w;out.height=size.h;paintPrintPosition(out.getContext('2d'),image,size.w,size.h,position);image=out}
+  const blob=await new Promise(resolve=>image.toBlob(resolve,'image/png'));if(!blob?.size)throw Error('Не удалось применить настройки печати');return blob;
+ }finally{bitmap.close();if(canvas)canvas.width=canvas.height=1;if(out)out.width=out.height=1}
 }
 async function editPrintColor(blob,initial,title='Цветокоррекция для печати',crop=null){
  const bitmap=await createImageBitmap(blob);let dlg,base;
@@ -387,7 +451,7 @@ async function saveSources(client,rows,progress=()=>{}){
   const previous=await dbRead('meta',meta.key),oldBlob=await dbRead('images',meta.key);if(previous?.mixedSet)throw Error('Артикул уже является набором: '+article);
   if(oldBlob&&await originalHash(oldBlob)!==hash)throw Error('Для артикула '+article+' уже сохранён другой оригинал. Перезапись запрещена.');
   if(previous?.sha256&&previous.sha256!==hash)throw Error('Артикул '+article+' уже связан с другим оригиналом. Перезапись запрещена.');
-  if(previous){meta.created=previous.created??meta.created;if(previous.previousHashes)meta.previousHashes=previous.previousHashes;if(previous.previousOriginal)meta.previousOriginal=previous.previousOriginal;if(previous.previousOriginals)meta.previousOriginals=previous.previousOriginals;if(previous.updated)meta.updated=previous.updated;if(previous.printColor)meta.printColor=normalizePrintColor(previous.printColor);if(previous.printCrop)meta.printCrop=normalizePrintCrop(previous.printCrop);if(previous.printCut)meta.printCut=normalizeCutColor(previous.printCut);if(previous.categoryChangedAt)meta.categoryChangedAt=previous.categoryChangedAt}
+  if(previous){meta.created=previous.created??meta.created;if(previous.previousHashes)meta.previousHashes=previous.previousHashes;if(previous.previousOriginal)meta.previousOriginal=previous.previousOriginal;if(previous.previousOriginals)meta.previousOriginals=previous.previousOriginals;if(previous.updated)meta.updated=previous.updated;if(previous.printColor)meta.printColor=normalizePrintColor(previous.printColor);if(previous.printCrop)meta.printCrop=normalizePrintCrop(previous.printCrop);if(previous.printPosition)meta.printPosition=normalizePrintPosition(previous.printPosition);if(previous.printCut)meta.printCut=normalizeCutColor(previous.printCut);if(previous.categoryChangedAt)meta.categoryChangedAt=previous.categoryChangedAt}
   prepared.push({row,source,meta,blob,prior:JSON.stringify(previous??null),hadBlob:!!oldBlob});
   progress(prepared.length,rows.length,'Проверено исходников: '+prepared.length+' / '+rows.length);
  }
@@ -448,7 +512,7 @@ function validateBackupEntries(entries){
  const seen=new Set();
  for(const m of entries){
   if(!m||typeof m.client!=='string'||!m.client||typeof m.article!=='string'||!m.article||m.key!==key(m.client,m.article)||seen.has(m.key)||!Number.isSafeInteger(m.size)||m.size<1||typeof m.mime!=='string'||!m.mime.startsWith('image/')||typeof m.sha256!=='string'||!/^[a-f0-9]{64}$/.test(m.sha256)||![legacyBackupName(m),packedBackupName(m)].includes(m.file)||typeof m.category!=='string'||typeof m.filename!=='string')throw Error('Некорректная запись оригинала в копии');
-  normalizePrintCrop(m.printCrop);if(m.printCut!=null&&m.printCut!==''&&!normalizeCutColor(m.printCut))throw Error('Некорректный цвет линии реза в копии');seen.add(m.key);
+  normalizePrintCrop(m.printCrop);normalizePrintPosition(m.printPosition);for(const p of [...(m.mixedSet?.parts||[]),...(m.mixedSet?.fill?.part?[m.mixedSet.fill.part]:[])])normalizePrintPosition(p.printPosition);if(m.printCut!=null&&m.printCut!==''&&!normalizeCutColor(m.printCut))throw Error('Некорректный цвет линии реза в копии');seen.add(m.key);
  }
  return entries;
 }
@@ -1209,7 +1273,7 @@ function layoutButton(parent,c,items,repeat=false){
   const urls=[];let stopped=false;
   B(dlg,'Закрыть',()=>dlg.close());const status=E('p','Подготовка оригиналов…',dlg);
   dlg.addEventListener('close',()=>{stopped=true;for(const u of urls)URL.revokeObjectURL(u);dlg.remove();button.disabled=false},{once:true});
-  dlg.showModal();
+  dlg.showModal();E('small','После изменения оригинала закройте это окно и сформируйте раскладку заново. Сохранённые листы не изменяются.',dlg);
   try{
    if(typeof window.stickerRenderFbs!=='function')throw Error('Обновите страницу для загрузки механизма раскладки');
    let n=0;const dpi=smallDpi();
@@ -1223,6 +1287,7 @@ function layoutButton(parent,c,items,repeat=false){
      const box=E('div','',dlg);E('p',l.p.offer_id+' · лист '+i+' · '+l.r.sheet+' · '+l.r.paper+' · '+dpi+' DPI',box);
      const im=E('img','',box);im.src=url;im.classList.add('fbsSheetPreview');im.style.maxHeight='420px';
      const dimensions=E('small','',box);im.addEventListener('load',()=>{dimensions.textContent='Размер PNG: '+im.naturalWidth+' × '+im.naturalHeight+' px · '+dpi+' DPI'},{once:true});
+     B(box,'Положение и масштаб оригинала',()=>quickOriginal(c,{article:l.p.offer_id,name:l.p.name}));
      const a=E('a','Сохранить PNG',box);a.href=url;a.download=l.p.offer_id+'_'+l.post.posting_number+'_'+i+'.png';a.style='display:block;padding:12px;color:#b8afff';
      status.textContent='Подготовлено листов: '+n+' · '+dpi+' DPI';
     },{dpi,...(smallLayoutRule(l.r)?{cut:articleCut(original.meta)}:{})});
@@ -1713,7 +1778,7 @@ async function smallPrepareOriginal(c,o,r,cut,guard,progress=()=>{},dpi=smallDpi
  let saved=await smallCacheRead(k),reused=smallValidCache(saved,hash,engine);
  if(reused){progress('Проверяем контрольную сумму готового PNG…');if(await smallTimed('Проверка контрольной суммы PNG',()=>originalHash(saved.blob))!==saved.sheetSha)reused=false;}
  if(!reused){
-  const corrected=await correctedPrintSource(source,o.meta);guard();
+  const corrected=await correctedPrintSource(source,o.meta,r,dpi);guard();
   const blob=await smallRender(corrected,r,cut,progress,dpi);
   guard();
   progress('Вычисляем контрольную сумму PNG…');
@@ -3167,7 +3232,7 @@ function originalReplacePendingSplit(article,lines,journal,st){
 async function saveArticlePrintSettings(c,m,settings,guard){
  const k=key(c,m.article);
  if(libraryWriting||bindingOriginals.has(k)||smallRun||smallTestDialog||libraryPrintDialog)throw Error('Закройте текущую подготовку или отправку листов');
- const next={...m,...settings,printCut:normalizeCutColor(settings.printCut??m.printCut),printColor:normalizePrintColor(settings.printColor??m.printColor),printCrop:normalizePrintCrop(Object.prototype.hasOwnProperty.call(settings,'printCrop')?settings.printCrop:m.printCrop)};
+ const next={...m,...settings,printCut:normalizeCutColor(settings.printCut??m.printCut),printColor:normalizePrintColor(settings.printColor??m.printColor),printCrop:normalizePrintCrop(Object.prototype.hasOwnProperty.call(settings,'printCrop')?settings.printCrop:m.printCrop),printPosition:normalizePrintPosition(Object.prototype.hasOwnProperty.call(settings,'printPosition')?settings.printPosition:m.printPosition)};
  const categoryChanged=next.category!==m.category;
  if(categoryChanged&&!printCategories(c).includes(next.category))throw Error('Категория больше недоступна');
  if(printSettingsKey(m)===printSettingsKey(next))return {meta:m,changed:false};
@@ -3206,7 +3271,7 @@ async function libraryReplace(c,m,file,old,guard){
   const previousHashes=[...new Set([...(Array.isArray(m.previousHashes)?m.previousHashes.filter(h=>/^[a-f0-9]{64}$/.test(h)):[]),oldHash])].filter(h=>h!==sha);
   const archive={sha256:oldHash,filename:m.filename||m.article,mime:old.type,size:old.size,at:Date.now()};
   const history=[archive,...(Array.isArray(m.previousOriginals)?m.previousOriginals:m.previousOriginal?[m.previousOriginal]:[])].filter((v,j,arr)=>v&&/^[a-f0-9]{64}$/.test(v.sha256)&&v.sha256!==sha&&arr.findIndex(x=>x?.sha256===v.sha256)===j);
-  const next={...m,filename:file.name,relativePath:'',lastModified:file.lastModified,size:file.size,mime:file.type,sha256:sha,updated:Date.now(),printCrop:null,previousHashes,previousOriginal:archive,previousOriginals:history};
+  const next={...m,filename:file.name,relativePath:'',lastModified:file.lastModified,size:file.size,mime:file.type,sha256:sha,updated:Date.now(),printCrop:null,printPosition:null,previousHashes,previousOriginal:archive,previousOriginals:history};
   const db=await openDb();guard();
   await new Promise((ok,no)=>{
    const tx=db.transaction(['meta','images'],'readwrite'),ms=tx.objectStore('meta'),bs=tx.objectStore('images');let reason;
@@ -3747,6 +3812,7 @@ async function openLibraryOriginal(c,initial,onChange=()=>{}){
  const cutInfo=E('small','Линия реза: белая',dlg),cutButton=B(dlg,'Цвет линии реза',changeCut);cutButton.disabled=true;
   const cropInfo=E('small','Обрезка: не задана',dlg);
  const cropButton=B(dlg,'Обрезать оригинал для печати',changeCrop);cropButton.disabled=true;
+ const positionInfo=E('small','Положение: стандартное',dlg),positionButton=B(dlg,'Положение и масштаб для печати',changePosition);positionButton.disabled=true;
  const verify=B(dlg,'Проверить файл в резервной копии',verifyCopy);verify.disabled=true;
  const historyBox=E('details','',dlg);historyBox.className='fbsLibraryReplace';E('summary','Предыдущие версии оригинала',historyBox);
  const historyPick=E('select','',historyBox);historyPick.setAttribute('aria-label','Предыдущая версия');historyBox.hidden=true;
@@ -3756,7 +3822,7 @@ async function openLibraryOriginal(c,initial,onChange=()=>{}){
   if(!b){const folder=backupFolder;if(!folder)throw Error('Версия отсутствует в браузере');if(await folder.requestPermission({mode:'read'})!=='granted')throw Error('Нет доступа к папке');const dir=await folder.getDirectoryHandle(backupImageDir);const entry={...p,file:packedBackupName(p)};let saved=await backupFile(dir,entry.file);if(!saved){entry.file=legacyBackupName(p);saved=await backupFile(dir,entry.file)}b=await unpackBackup(saved,entry)}
   if(!live())return;if(!b||await originalHash(b)!==p.sha256)throw Error('Предыдущая версия отсутствует или повреждена');libraryDownload(b,p.filename)
  }catch(e){if(live())status.textContent=e.message}});
- const replaceBox=E('details','',dlg);replaceBox.className='fbsLibraryReplace';E('summary','Заменить оригинал (осторожно)',replaceBox);E('p','Новый файл будет использован при следующей подготовке листов. Обрезка сбросится для нового файла. Старый оригинал останется в архиве; история Epson, отметки печати и карточка Ozon не изменятся. Если сохранённая партия содержит старый эскиз, подготовьте её изменённые позиции заново.',replaceBox);
+ const replaceBox=E('details','',dlg);replaceBox.className='fbsLibraryReplace';E('summary','Заменить оригинал (осторожно)',replaceBox);E('p','Новый файл будет использован при следующей подготовке листов. Обрезка и положение сбросятся для нового файла. Старый оригинал останется в архиве; история Epson, отметки печати и карточка Ozon не изменятся. Если сохранённая партия содержит старый эскиз, подготовьте её изменённые позиции заново.',replaceBox);
  const picker=E('input','',replaceBox);picker.type='file';picker.accept='image/*';picker.setAttribute('aria-label','Новый оригинал');picker.disabled=true;const newPreview=E('img','',replaceBox);newPreview.hidden=true;newPreview.alt='Новый оригинал';
  const replace=B(replaceBox,'Заменить после проверки',replaceNow);replace.disabled=true;
  let m=initial,blob=null,url='',newUrl='',selected=null,working=false,closed=false;
@@ -3764,7 +3830,7 @@ async function openLibraryOriginal(c,initial,onChange=()=>{}){
  const guard=()=>{if(!live())throw Error('Магазин изменился или окно закрыто')};
  dlg.addEventListener('cancel',e=>{if(working)e.preventDefault()});
  dlg.addEventListener('close',()=>{closed=true;if(url)URL.revokeObjectURL(url);if(newUrl)URL.revokeObjectURL(newUrl);dlg.remove()},{once:true});
- function lock(on){working=on;close.disabled=on;setEdit.disabled=on||!blob;picker.disabled=on||!blob||!!m.mixedSet;download.disabled=on||!blob;verify.disabled=on||!blob;replace.disabled=on||!blob||!selected||!!m.mixedSet;oldDownload.disabled=on;colorButton.disabled=on||!blob||!!m.mixedSet;cropButton.disabled=on||!blob||!!m.mixedSet;categoryButton.disabled=on||!blob||!!m.mixedSet;cutButton.disabled=on||!blob}
+ function lock(on){working=on;close.disabled=on;setEdit.disabled=on||!blob;picker.disabled=on||!blob||!!m.mixedSet;download.disabled=on||!blob;verify.disabled=on||!blob;replace.disabled=on||!blob||!selected||!!m.mixedSet;oldDownload.disabled=on;colorButton.disabled=on||!blob||!!m.mixedSet;cropButton.disabled=on||!blob||!!m.mixedSet;positionButton.disabled=on||!blob||!!m.mixedSet;categoryButton.disabled=on||!blob||!!m.mixedSet;cutButton.disabled=on||!blob}
  async function load(){
   lock(true);
   try{
@@ -3777,6 +3843,7 @@ async function openLibraryOriginal(c,initial,onChange=()=>{}){
    colorInfo.textContent=printColorSignature(m.printColor)?'Цветокоррекция: применяется при печати':normalizePrintColor(m.printColor).enabled?'Цветокоррекция: включена, значения нейтральные':'Цветокоррекция: выключена';
    cutInfo.textContent='Линия реза: '+cutLabel(articleCut(m))+(normalizeCutColor(m.printCut)?' · индивидуальная':' · стандарт');
     const crop=normalizePrintCrop(m.printCrop);cropInfo.textContent=crop?'Обрезка: '+(crop.w-crop.left-crop.right)+' × '+(crop.h-crop.top-crop.bottom)+' px · исходник сохранён':'Обрезка: не задана';
+   const pos=normalizePrintPosition(m.printPosition);positionInfo.textContent=pos?'Положение: '+Math.round(pos.scale*100)+'% · '+pos.rotation+'° · применяется при печати':'Положение: стандартное';
    status.textContent='✓ Оригинал сохранён, контрольная сумма проверена';const versions=(m.previousOriginals||[m.previousOriginal]).filter(Boolean);historyBox.hidden=!versions.length;historyPick.replaceChildren();for(const p of versions)E('option',time(p.at)+' · '+p.filename,historyPick).value=p.sha256;
    try{printInfo.textContent=await libraryReady(m)}catch(e){printInfo.textContent='Проверка PNG: '+e.message}guard();
   }catch(e){if(live()){status.textContent=e.message;blob=null}}finally{lock(false)}
@@ -3819,6 +3886,14 @@ async function openLibraryOriginal(c,initial,onChange=()=>{}){
     if(live()&&result.changed){status.textContent='✓ Цвет линии реза сохранён. Новые листы будут сформированы с этим цветом.';backupStatus.textContent=result.backed?'✓ Настройки сохранены в резервной копии':'Настройки пока только в браузере. Дополните резервную копию.'}
    }catch(e){if(live())status.textContent=e.message}finally{lock(false);smallAutoSchedule()}
   }
+ async function changePosition(){
+  if(working||!blob||!live()||m.mixedSet)return;lock(true);
+  try{const r=readRules(c)[categoryKey(m.category||'')];if(!validRule(r))throw Error('Сначала назначьте категорию печати');
+   const edit=await editPrintPosition(blob,m,r,'Положение · '+m.article);guard();if(edit===null)return;
+   const result=await saveArticlePrintSettings(c,m,{printPosition:edit.position},guard);guard();m=result.meta;show();onChange();await load();
+   if(live()&&result.changed){status.textContent='✓ Положение сохранено. Исходник не изменён. Новые раскладки будут пересчитаны.';backupStatus.textContent=result.backed?'✓ Настройки в резервной копии':'Настройки пока только в браузере'}
+  }catch(e){if(live())status.textContent='Положение: '+e.message}finally{lock(false);smallAutoSchedule()}
+ }
   async function changeCrop(){
   if(working||!blob||!live())return;lock(true);
   try{
@@ -3847,7 +3922,7 @@ async function openLibraryOriginal(c,initial,onChange=()=>{}){
   if(working||!selected||!blob||!live())return;
   const cfile=selected;
   if(smallRun||smallTestDialog){status.textContent='Дождитесь окончания подготовки листов';return}
-  if(!confirm('Заменить оригинал артикула '+m.article+'?\n\nНовый файл: '+cfile.name+'\nСтарый оригинал сохранится в архиве. Обрезка сбросится. Новые листы будут формироваться из нового файла. История Epson и отметки уже выполненных заказов не изменятся.'))return;
+  if(!confirm('Заменить оригинал артикула '+m.article+'?\n\nНовый файл: '+cfile.name+'\nСтарый оригинал сохранится в архиве. Обрезка и положение сбросятся. Новые листы будут формироваться из нового файла. История Epson и отметки уже выполненных заказов не изменятся.'))return;
   lock(true);try{
    guard();const next=await libraryReplace(c,m,cfile,blob,guard);guard();
    const changed=next.sha256!==m.sha256;m=next;selected=null;picker.value='';if(newUrl)URL.revokeObjectURL(newUrl);newUrl='';newPreview.hidden=true;backupStatus.textContent=changed?(originalBackupNotices.get(c)||'Проверьте резервное копирование нового оригинала.'):'Изменений нет.';

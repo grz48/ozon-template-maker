@@ -1,7 +1,7 @@
 const fs=require('node:fs'),path=require('node:path');
 function runTests(src,layout){
  function extract(s,n){const i=s.indexOf('function '+n+'(');if(i<0)throw Error(n);const l=s.slice(i).split('\n');return l[0].endsWith('}')?l[0]:l.slice(0,l.findIndex((v,j)=>j>0&&v==='}')+1).join('\n')}
- const fields=src.match(/const printColorFields=[^\n]+/)[0],code=['normalizePrintColor','printColorSignature','normalizePrintCrop','normalizeCutColor','articleCut','printSettingsKey','printTransformSignature','smallRuleKey','smallCacheKey'].map(n=>extract(src,n)).join('\n');
+ const fields=src.match(/const printColorFields=[^\n]+/)[0],code=['normalizePrintColor','printColorSignature','normalizePrintCrop','normalizePrintPosition','normalizeCutColor','articleCut','printSettingsKey','printTransformSignature','smallRuleKey','smallCacheKey'].map(n=>extract(src,n)).join('\n');
  const api=new Function(fields+'\nconst smallEnabled=()=>true;\n'+code+'\nreturn {normalizeCutColor,articleCut,printSettingsKey,printTransformSignature,smallCacheKey}')();
  const grid=new Function(extract(layout,'fbsGrid')+'\nreturn fbsGrid')();
  const paint=new Function('px',extract(layout,'lines')+'\nreturn lines')((mm,dpi)=>Math.round(mm*dpi/25.4));
