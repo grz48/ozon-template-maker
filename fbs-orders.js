@@ -1221,7 +1221,8 @@ function layoutButton(parent,c,items,repeat=false){
      if(stopped||c!==ptClient())throw Error('Раскладка остановлена');
      const url=URL.createObjectURL(b);urls.push(url);n++;
      const box=E('div','',dlg);E('p',l.p.offer_id+' · лист '+i+' · '+l.r.sheet+' · '+l.r.paper+' · '+dpi+' DPI',box);
-     const im=E('img','',box);im.src=url;im.style='width:100%;max-height:420px;object-fit:contain;background:white';
+     const im=E('img','',box);im.src=url;im.classList.add('fbsSheetPreview');im.style.maxHeight='420px';
+     const dimensions=E('small','',box);im.addEventListener('load',()=>{dimensions.textContent='Размер PNG: '+im.naturalWidth+' × '+im.naturalHeight+' px · '+dpi+' DPI'},{once:true});
      const a=E('a','Сохранить PNG',box);a.href=url;a.download=l.p.offer_id+'_'+l.post.posting_number+'_'+i+'.png';a.style='display:block;padding:12px;color:#b8afff';
      status.textContent='Подготовлено листов: '+n+' · '+dpi+' DPI';
     },{dpi,...(smallLayoutRule(l.r)?{cut:articleCut(original.meta)}:{})});
@@ -1570,7 +1571,7 @@ function epsonHistoryDialog(c,onlyId=null){
    if(j.lastTransfer){const t=j.lastTransfer;E('small','Передача: '+t.stage+' / '+t.reason+(t.httpStatus?' · HTTP '+t.httpStatus:'')+(t.loaded!=null?' · '+t.loaded+' / '+(t.total??'?')+' байт':'')+(t.workerCode?' · '+t.workerCode:''),row)}
   if(j.status==='accepted')E('small',outstanding?'Тираж принят частично':'В локальной очереди закрыто',row);
   E('small',j.manual?'Ручная печать без привязки к заказу':'Заказ: '+j.lines.map(l=>l.posting+' ('+l.quantity+' компл.)').join(', '),row);
-  const image=E('img','',row);image.alt='Сохранённый лист '+j.article;image.loading='lazy';image.style='width:100%;max-height:240px;object-fit:contain;background:white';image.hidden=true;
+  const image=E('img','',row);image.alt='Сохранённый лист '+j.article;image.loading='lazy';image.classList.add('fbsSheetPreview');image.style.maxHeight='240px';image.hidden=true;
   const actions=E('div','',row);actions.className='fbsActions';
   if(j.jobId)E('small','ID Epson: '+j.jobId,row);
   const serverLink=E('a','Проверить историю на сервере Epson',actions);serverLink.style.color='#9dbbff';serverLink.href='https://ozon-epson-print.purgenpurga.workers.dev/panel';serverLink.target='_blank';serverLink.rel='noopener noreferrer';
@@ -1831,7 +1832,7 @@ async function smallOpen(c,g,cut){
   const url=URL.createObjectURL(v.blob);dlg.addEventListener('close',()=>{URL.revokeObjectURL(url);dlg.remove()},{once:true});
   B(dlg,'Закрыть',()=>{if(!serverBusy)dlg.close()});E('h3','Готовый лист А4 · '+article+' · '+dpi+' DPI',dlg);
   E('p',g.units+' комплектов · '+g.pieces+' наклеек · '+g.sheets+' копий одного листа',dlg);
-  const im=E('img','',dlg);im.src=url;im.style='width:100%;max-height:420px;object-fit:contain;background:white';
+  const im=E('img','',dlg);im.src=url;im.classList.add('fbsSheetPreview');im.style.maxHeight='420px';
   const printName='FBS_'+article.replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,'_')+'_A4_копий-'+g.sheets+'_'+actualCut+'_'+dpi+'dpi.png';
   const printFile=new File([v.blob],printName,{type:'image/png'});
   const send=B(dlg,'Отправить в Epson · '+g.sheets+' копий',async()=>{
@@ -1928,7 +1929,7 @@ async function smallTestOpen(){
  const status=E('p','Загружаем список сохранённых оригиналов…',dlg);status.setAttribute('role','status');
  const info=E('p','',dlg);
  const plan=E('p','',dlg);plan.style='font-weight:bold;overflow-wrap:anywhere';
- const preview=E('img','',dlg);preview.alt='Тестовый лист А4';preview.style='width:100%;max-height:420px;object-fit:contain;background:white';preview.hidden=true;
+ const preview=E('img','',dlg);preview.alt='Тестовый лист А4';preview.classList.add('fbsSheetPreview');preview.style.maxHeight='420px';preview.hidden=true;
  const result=E('p','',dlg);
  function reset(){last=null;download.disabled=true;if(url)URL.revokeObjectURL(url);url='';preview.removeAttribute('src');preview.hidden=true;info.textContent='';plan.textContent='';result.textContent=''}
  function guard(){if(!dlg.open||smallTestDialog!==dlg||ptClient()!==c||window.backupRestoring)throw Error('Магазин изменился или тест закрыт')}
@@ -2029,7 +2030,7 @@ async function smallMultiOpen(){
   E('p','✓ Готов PNG · '+v.p.sheets+' копий А4'+(v.reused?' · из сохранённых':''),parent);
   B(parent,'Показать лист',async()=>{
    if(smallTestBusy)return;lock(true);
-   try{if(previewArticle===v.a){clearPreview();return}const blob=await checkedResult(v);clearPreview();previewUrl=URL.createObjectURL(blob);previewArticle=v.a;E('h4','Лист А4 · '+v.a,previewBox);E('p',JSON.parse(v.ruleSnapshot).perSheet+' наклеек · '+v.p.sheets+' копий',previewBox);const im=E('img','',previewBox);im.alt='Тестовый лист А4';im.style='width:100%;max-height:420px;object-fit:contain;background:white';im.src=previewUrl;previewBox.scrollIntoView({block:'nearest'});}catch(e){status.textContent=e.message}finally{lock(false)}
+   try{if(previewArticle===v.a){clearPreview();return}const blob=await checkedResult(v);clearPreview();previewUrl=URL.createObjectURL(blob);previewArticle=v.a;E('h4','Лист А4 · '+v.a,previewBox);E('p',JSON.parse(v.ruleSnapshot).perSheet+' наклеек · '+v.p.sheets+' копий',previewBox);const im=E('img','',previewBox);im.alt='Тестовый лист А4';im.classList.add('fbsSheetPreview');im.style.maxHeight='420px';im.src=previewUrl;previewBox.scrollIntoView({block:'nearest'});}catch(e){status.textContent=e.message}finally{lock(false)}
   });
   B(parent,'Скачать PNG · '+v.p.sheets+' копий',async()=>{
    if(smallTestBusy)return;lock(true);
@@ -3035,7 +3036,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
       if(!Number.isSafeInteger(copies)||copies<1||rows.length+copies>200||bytes+extra>1024*1024*1024)throw Error('Предел партии: 200 листов или 1 ГиБ уникальных PNG. Разделите партию.');
       bytes+=extra;const id=index+1,name=String(x.m.article).replace(/[^a-zA-Z0-9_-]/g,'_')+'_'+id+'.png',url=URL.createObjectURL(blob);
       const box=E('div','',output);box.className='fbsLine';E('p',x.m.article+(smallLayoutRule(x.r)?' · линия: '+cutLabel(articleCut(original.meta,cut.value)):'')+' · '+(copies>1?'Один эскиз · '+copies+' копий':'Лист '+page)+' · '+x.r.sheet+' · '+dpi+' DPI · '+librarySize(blob.size),box);
-      const im=E('img','',box);im.src=url;im.loading='lazy';im.alt='Лист '+id;im.style='width:100%;max-height:420px;object-fit:contain;background:white';
+      const im=E('img','',box);im.src=url;im.loading='lazy';im.alt='Лист '+id;im.classList.add('fbsSheetPreview');im.style.maxHeight='420px';
       const actions=E('div','',box);actions.className='fbsActions';
       const row={id,name,blob,url,sheet:x.r.sheet,article:x.m.article};
       row.shareBtn=B(actions,'Передать лист',()=>share([row]));row.shareBtn.className='primary';
@@ -3106,7 +3107,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
     let preview=previews.get(saved.blob);
     if(!preview){
      const url=URL.createObjectURL(saved.blob),box=E('div','',output);box.className='fbsLine';const label=E('p','',box);
-     const im=E('img','',box);im.src=url;im.loading='lazy';im.style='width:100%;max-height:420px;object-fit:contain;background:white';
+     const im=E('img','',box);im.src=url;im.loading='lazy';im.classList.add('fbsSheetPreview');im.style.maxHeight='420px';
      const shareBtn=B(box,'Передать лист',()=>{}),downloadBtn=B(box,'Скачать PNG',()=>{});shareBtn.hidden=downloadBtn.hidden=true;
      preview={url,label,shareBtn,downloadBtn,count:0};previews.set(saved.blob,preview);bytes+=saved.blob.size;
     }
