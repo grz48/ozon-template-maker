@@ -140,7 +140,7 @@ function normalizePrintPosition(v){
  if(v==null)return null;
  if(!['cover','contain','width','height'].includes(v.fit)||![0,90,180,270].includes(v.rotation)||![v.scale,v.x,v.y].every(Number.isFinite)||v.scale<.1||v.scale>5||Math.abs(v.x)>2||Math.abs(v.y)>2)throw Error('Некорректное положение изображения');
  if(v.guardMm!==undefined&&(!Number.isInteger(v.guardMm)||v.guardMm<0||v.guardMm>10))throw Error('Некорректный запас для печати без полей');
- if(v.guardProfile!==undefined&&!['smart360-left','smart360-right'].includes(v.guardProfile))throw Error('Некорректный профиль Epson');
+ if(v.guardProfile!==undefined&&!/^smart(?:300|360|600|720)-(?:left|right|up|down)$/.test(v.guardProfile))throw Error('Некорректный профиль Epson');
  return {fit:v.fit,scale:Math.round(v.scale*10000)/10000,x:Math.round(v.x*10000)/10000,y:Math.round(v.y*10000)/10000,rotation:v.rotation,...(v.guardMm!==undefined?{guardMm:v.guardMm}:{}),...(v.guardProfile?{guardProfile:v.guardProfile}:{})};
 }
 function printPositionGeometry(sw,sh,w,h,raw){
@@ -162,19 +162,21 @@ function fullA3Position(r){
 // Experimental Smart Panel table (360 dpi), NOT a measured Epson Connect profile.
  // Assume the remote renderer uniformly covers the expanded paper and centers it.
  // Invert that transform to place the desired composition inside the visible sheet.
+function smartSheetPosition(r){
+ const api=window.epsonPaperRules;return !!api&&!!api.forSheet(r,360,r.width>r.height?270:0);
+}
 function smartA3VisibleArea(w,h,p,r){
- if(!fullA3Position(r)||!['smart360-left','smart360-right'].includes(p.guardProfile))return null;
- const portrait=r.width<r.height,W=r.width*10,H=r.height*10;
- const [L,T,R,B]=portrait?[3.387,2.963,3.387,4.939]:p.guardProfile==='smart360-left'?[2.963,3.387,4.939,3.387]:[4.939,3.387,2.963,3.387];
- const ew=W+L+R,eh=H+T+B,k=Math.max(ew/W,eh/H);
- const iw=Math.min(w,Math.max(1,Math.round(w/k))),ih=Math.min(h,Math.max(1,Math.round(h/k)));
- const x=Math.max(0,Math.min(w-iw,Math.round(w*(L+(W*k-ew)/2)/(W*k))));
- const y=Math.max(0,Math.min(h-ih,Math.round(h*(T+(H*k-eh)/2)/(H*k))));
- return {mm:Math.max(L,T,R,B),profile:p.guardProfile,x,y,iw,ih,right:w-x-iw,bottom:h-y-ih};
+ if(!p.guardProfile||!smartSheetPosition(r))return null;
+ const m=/^smart(300|360|600|720)-(left|right|up|down)$/.exec(p.guardProfile);
+ if(!m)throw Error('Некорректный профиль Epson');
+ const dpi=Number(m[1]),land=r.width>r.height,turn=land?(m[2]==='right'?90:270):(m[2]==='down'?180:0);
+ const api=window.epsonPaperRules,q=api.forSheet(r,dpi,turn);
+ if(!q)throw Error('Размер в таблице Epson не соответствует листу. Выберите другую сетку.');
+ return {...api.inverse(w,h,r.width*10,r.height*10,q),profile:p.guardProfile};
 }
 function printPositionGuardLabel(p,r){
- if(fullA3Position(r)&&p.guardProfile)return 'А3 · профиль Smart Panel 360 dpi (экспериментальный; Epson Connect не проверен)'+(r.width>r.height?(p.guardProfile==='smart360-left'?' · поворот листа влево':' · поворот листа вправо'):'');
- const mm=p.guardMm??5;return mm?'А3 · компенсация без полей '+mm+' мм по короткой стороне':'А3 · компенсация без полей отключена';
+ if(smartSheetPosition(r)&&p.guardProfile)return r.sheet+' · Smart Panel '+p.guardProfile.match(/\d+/)[0]+' dpi · '+(r.width>r.height?(p.guardProfile.endsWith('right')?'лист вправо':'лист влево'):(p.guardProfile.endsWith('down')?'лист 180°':'лист 0°'))+' (экспериментальный; Epson Connect не проверен)';
+ const mm=fullA3Position(r)?(p.guardMm??5):0;return mm?'А3 · компенсация без полей '+mm+' мм по короткой стороне':r.sheet+' · компенсация без полей отключена';
 }
 function printPositionReserve(w,h,p,r){
  const smart=smartA3VisibleArea(w,h,p,r);if(smart)return smart;
@@ -210,7 +212,7 @@ async function editPrintPosition(file,meta,r,title='Положение и мас
  const target=printPositionSize(r,300),source=await correctedPrintSource(file,{...meta,printPosition:null}),bitmap=await createImageBitmap(source);
  let dlg;
  try{return await new Promise(resolve=>{
-  const opened=normalizePrintPosition(meta.printPosition),a3=fullA3Position(r),defaults={fit:'cover',scale:1,x:0,y:0,rotation:0,...(a3?{guardMm:5}:{})};let p={...defaults,...opened},legacy=!opened,answer=null;
+  const opened=normalizePrintPosition(meta.printPosition),a3=fullA3Position(r),smart=smartSheetPosition(r),defaults={fit:'cover',scale:1,x:0,y:0,rotation:0,...(a3?{guardMm:5}:{})};let p={...defaults,...opened},legacy=!opened,answer=null;
   dlg=E('dialog','',document.body);dlg.className='fbsLibraryDialog';dlg.style='width:min(94vw,680px);max-height:92dvh;overflow:auto;box-sizing:border-box;padding:10px';
   const head=E('div','',dlg);head.className='fbsBulkHead';E('h3',title,head);B(head,'Отмена ×',()=>dlg.close());
   E('small','Двигайте одним пальцем, масштабируйте двумя. Рамка соответствует размеру изделия '+r.width+' × '+r.height+' см. Белые участки внутри рамки попадут в печать.',dlg);
@@ -218,10 +220,9 @@ async function editPrintPosition(file,meta,r,title='Положение и мас
   const ctx=canvas.getContext('2d');const info=E('p','',dlg);info.style='font-size:12px;margin:6px 0';
   const fit=E('select','',dlg);fit.style='width:100%;margin:0';for(const [v,t] of [['legacy','Стандартная раскладка (как раньше)'],['cover','Заполнить без полей'],['contain','Уместить целиком'],['width','По ширине'],['height','По высоте']])E('option',t,fit).value=v;
   let reserveSelect=null;
-  if(a3){E('small','Защита от увеличения Epson при печати без полей. Края расширяются цветом изображения; пунктир — граница сохранённой композиции, не линия печати. Точный запас зависит от принтера.',dlg);reserveSelect=E('select','',dlg);reserveSelect.style='width:100%';for(const mm of [0,1,2,3,4,5,6,7,8,9,10])E('option',mm?'Запас по короткой стороне: '+mm+' мм':'Без компенсации',reserveSelect).value=String(mm);
-   E('option',r.width>r.height?'Smart Panel 360 · поворот листа влево (тест)':'Smart Panel 360 · профиль А3 (тест)',reserveSelect).value='smart360-left';
-   if(r.width>r.height)E('option','Smart Panel 360 · поворот листа вправо (тест)',reserveSelect).value='smart360-right';
-   reserveSelect.onchange=()=>change(()=>{const v=reserveSelect.value;if(v.startsWith('smart360-'))p.guardProfile=v;else{delete p.guardProfile;p.guardMm=Number(v)}})}
+  if(a3||smart){E('small','Защита от увеличения Epson при печати без полей. Края расширяются цветом изображения; пунктир — граница сохранённой композиции, не линия печати. Точный запас зависит от принтера.',dlg);reserveSelect=E('select','',dlg);reserveSelect.style='width:100%';for(const mm of (a3?[0,1,2,3,4,5,6,7,8,9,10]:[0]))E('option',mm?'Запас по короткой стороне: '+mm+' мм':'Без компенсации',reserveSelect).value=String(mm);
+   if(smart)for(const dpi of [360,300,600,720])for(const [dir,turn,label] of (r.width>r.height?[['left',270,'влево'],['right',90,'вправо']]:[['up',0,'0°'],['down',180,'180°']]))if(window.epsonPaperRules.forSheet(r,dpi,turn))E('option','Smart Panel '+dpi+' · лист '+label+' (тест)',reserveSelect).value='smart'+dpi+'-'+dir;
+   reserveSelect.onchange=()=>change(()=>{const v=reserveSelect.value;if(v.startsWith('smart'))p.guardProfile=v;else{delete p.guardProfile;p.guardMm=Number(v)}})}
   const slider=E('input','',dlg);slider.type='range';slider.min='10';slider.max='500';slider.step='1';slider.style='width:100%;margin:5px 0';slider.setAttribute('aria-label','Масштаб в процентах');
   const controls=E('div','',dlg);controls.style='display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px';
   const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
@@ -230,11 +231,11 @@ async function editPrintPosition(file,meta,r,title='Положение и мас
    let covered=true;
    if(legacy){ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0,canvas.width,canvas.height)}
    else {const g=paintProtectedPrintPosition(ctx,bitmap,canvas.width,canvas.height,p,r);covered=g.covered;const b=g.reserve;if(b.mm){ctx.save();ctx.strokeStyle='#ffb000';ctx.lineWidth=1;ctx.setLineDash([5,4]);ctx.strokeRect(b.x+.5,b.y+.5,b.iw-1,b.ih-1);ctx.restore()}}
-   if(reserveSelect){reserveSelect.value=p.guardProfile?(r.width<r.height?'smart360-left':p.guardProfile):String(p.guardMm??5);reserveSelect.disabled=legacy;}
-   info.textContent=legacy?'Стандартная раскладка (как раньше)':Math.round(p.scale*100)+'% · X '+(p.x*100).toFixed(1)+'% · Y '+(p.y*100).toFixed(1)+'% · '+p.rotation+'°'+(covered?' · без полей':' · есть белые поля')+(a3&&p.guardProfile?' · профиль Smart Panel: пробная печать обязательна':'');
+   if(reserveSelect){const profile=p.guardProfile?.replace(/-(left|right|up|down)$/,(_,d)=>'-'+(r.width>r.height?(d==='right'?'right':'left'):(d==='down'?'down':'up')));reserveSelect.value=profile||String(a3?(p.guardMm??5):0);reserveSelect.disabled=legacy;}
+   info.textContent=legacy?'Стандартная раскладка (как раньше)':Math.round(p.scale*100)+'% · X '+(p.x*100).toFixed(1)+'% · Y '+(p.y*100).toFixed(1)+'% · '+p.rotation+'°'+(covered?' · без полей':' · есть белые поля')+(smart&&p.guardProfile?' · профиль Smart Panel: пробная печать обязательна':'');
    slider.value=String(Math.round(p.scale*100));fit.value=legacy?'legacy':p.fit;
   }
-  fit.onchange=()=>{if(fit.value==='legacy'){p={...defaults};legacy=true;draw()}else change(()=>{p={...defaults,fit:fit.value,rotation:p.rotation,...(a3?{guardMm:p.guardMm??5,...(p.guardProfile?{guardProfile:p.guardProfile}:{})}:{})}})};
+  fit.onchange=()=>{if(fit.value==='legacy'){p={...defaults};legacy=true;draw()}else change(()=>{p={...defaults,fit:fit.value,rotation:p.rotation,...((a3||smart)?{guardMm:p.guardMm??(a3?5:0),...(p.guardProfile?{guardProfile:p.guardProfile}:{})}:{})}})};
   slider.oninput=()=>change(()=>{p.scale=Number(slider.value)/100});
   B(controls,'−',()=>change(()=>{p.scale/=1.1}));B(controls,'По центру',()=>change(()=>{p.x=p.y=0}));B(controls,'+',()=>change(()=>{p.scale*=1.1}));
   B(controls,'←',()=>change(()=>{p.x-=.02}));B(controls,'↑',()=>change(()=>{p.y-=.02}));B(controls,'→',()=>change(()=>{p.x+=.02}));
@@ -2288,8 +2289,26 @@ async function epsonVerifyRoute(form,kind,id,password){
 }
 window.epsonChoosePrinter=epsonChoosePrinter;window.epsonVerifyRoute=epsonVerifyRoute;
 function epsonSavedPassword(){try{return window.appSecrets.getItem(epsonPasswordKey)||''}catch{return ''}}
+function mountEpsonPaperReference(settings){
+ const api=window.epsonPaperRules,d=E('details','',settings);E('summary','Справочник Epson · 110 форматов / 440 профилей',d);
+ E('small','Данные Smart Panel 5.5.0, не настройки облачного принтера. Сетка Epson не равна DPI изображения. Поворот — ориентация листа, не поворот фотографии.',d);
+ const paper=E('select','',d),dpi=E('select','',d),turn=E('select','',d);for(const p of api.all().filter(x=>x.dpi===360))E('option',p.name+' · '+p.paperMm.map(v=>v.toFixed(1)).join(' × ')+' мм',paper).value=String(p.id);
+ for(const n of [360,300,720,600])E('option',n+' dpi · сетка Epson',dpi).value=String(n);
+ for(const [v,t] of [[0,'Как в таблице'],[270,'90° влево'],[180,'180°'],[90,'90° вправо']])E('option',t,turn).value=String(v);
+ const out=E('pre','',d);out.style='white-space:pre-wrap;overflow-wrap:anywhere';let imported=null;
+ function draw(){const q=api.get(Number(paper.value),Number(dpi.value),Number(turn.value));if(!q)return;const names=['Слева','Сверху','Справа','Снизу'];let lines=[q.name+' · '+q.paperDots.join(' × ')+' точек','Расширенная область: '+q.expandedDots.join(' × ')+' точек',...names.map((n,i)=>n+': '+q.bleed[i].toFixed(3)+' мм ('+(-q.signed[i])+' точек) · с полями '+(q.bordered[i]*25.4/q.dpi).toFixed(3)+' мм'),'Центр X/Y: '+q.center.map(v=>v.toFixed(3)).join(' / ')+' мм'];if(imported){const base=api.get(q.id,q.dpi),v=imported.find(x=>x.id===q.id);lines.push(v?'DAT: '+(v.paperDots.join(',')===base.paperDots.join(',')?'размер в точках совпадает':'размер отличается; уточните сетку')+' · '+JSON.stringify(v.modes):'DAT: формат отсутствует')}out.textContent=lines.join('\n')}
+ paper.onchange=dpi.onchange=turn.onchange=draw;draw();
+ E('small','Сверка area_info.dat — только чтение на устройстве, не подмена профиля. Выбирайте файл после подключения нужного принтера в Smart Panel.',d);
+ const file=E('input','',d);file.type='file';file.accept='.dat';const status=E('small','',d);file.onchange=async()=>{try{const f=file.files[0];if(!f)return;if(f.size>1000000)throw Error('Файл слишком большой');imported=api.parseDat(await f.arrayBuffer());status.textContent='Прочитано форматов: '+imported.length;draw()}catch(e){imported=null;status.textContent=e.message;draw()}};
+ B(d,'Сбросить сравнение DAT',()=>{imported=null;file.value='';status.textContent='';draw()});
+ const ipp=E('details','',d);E('summary','L8180 · результаты PrintDesk / IPP',ipp);
+ E('p','A5: 148 × 210 мм, нулевые поля отклонены (0x040E); 210 × 148 мм, нулевые поля приняты (0x0000) во всех четырёх проверенных комбинациях. orientation-requested отклонён (0x040B). Это Validate-Job, не физическая печать. 150 × 210 мм — отдельный размер, не A5.',ipp);
+ E('small','При прямой IPP проверять media-col в сотых долях мм, все четыре поля, media-type/source и ipp-attribute-fidelity=true; не переносить IPP настройки на Epson Connect без проверки.',ipp);
+ const details=E('pre',JSON.stringify(api.ipp,null,2),ipp);details.style='white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow:auto';
+}
 function initEpsonSettings(){
  const settings=$('epsonSettingsBody');if(!settings||settings.dataset.ready)return;settings.dataset.ready='1';
+ if(window.epsonPaperRules)mountEpsonPaperReference(settings);
  const pass=E('input','',settings);pass.type='password';pass.autocomplete='off';pass.placeholder='Пароль администратора Worker';pass.setAttribute('aria-label','Пароль Epson Worker');
  const passStatus=E('small','',settings);
  const refreshPass=()=>{passStatus.textContent=epsonSavedPassword()?'Пароль доступен в этой вкладке':'Пароль не сохранён'};
@@ -3220,7 +3239,7 @@ function openLibraryPrint(c,items,orderLines=[],onChange=()=>{},queueOnly=false,
       if(!Number.isSafeInteger(copies)||copies<1||rows.length+copies>200||bytes+extra>1024*1024*1024)throw Error('Предел партии: 200 листов или 1 ГиБ уникальных PNG. Разделите партию.');
       bytes+=extra;const id=index+1,name=String(x.m.article).replace(/[^a-zA-Z0-9_-]/g,'_')+'_'+id+'.png',url=URL.createObjectURL(blob);
       const box=E('div','',output);box.className='fbsLine';E('p',x.m.article+(smallLayoutRule(x.r)?' · линия: '+cutLabel(articleCut(original.meta,cut.value)):'')+' · '+(copies>1?'Один эскиз · '+copies+' копий':'Лист '+page)+' · '+x.r.sheet+' · '+dpi+' DPI · '+librarySize(blob.size),box);
-      if(fullA3Position(x.r)&&original.meta.printPosition){const pos=normalizePrintPosition(original.meta.printPosition);E('small',printPositionGuardLabel(pos,x.r)+' · итоговый PNG',box)}
+      if((fullA3Position(x.r)||smartSheetPosition(x.r))&&original.meta.printPosition){const pos=normalizePrintPosition(original.meta.printPosition);E('small',printPositionGuardLabel(pos,x.r)+' · итоговый PNG',box)}
       const im=E('img','',box);im.src=url;im.loading='lazy';im.alt='Лист '+id;im.classList.add('fbsSheetPreview');im.style.maxHeight='420px';
       const actions=E('div','',box);actions.className='fbsActions';
       const row={id,name,blob,url,sheet:x.r.sheet,article:x.m.article};
