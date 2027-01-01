@@ -1,6 +1,7 @@
 const fs=require('node:fs');
 
 async function runTests(core,normalize,sig,render){
+ const api=require('../epson-paper-rules.js');
  const mock=String.raw`
  let n=0,canvasCount=0,closed=0,calls=[],lastCanvas;
  const check=(v,m)=>{if(!v)throw Error(m);n++},near=(a,b)=>Math.abs(a-b)<.00001;
@@ -50,16 +51,31 @@ async function runTests(core,normalize,sig,render){
  check(sl.right>sl.x&&sr.x>sr.right&&Math.abs(sl.x-sr.right)<=1&&Math.abs(sl.right-sr.x)<=1,'explicit landscape rotation');
  check(Math.abs(sp.iw/3507-sp.ih/4960)<.0004,'Smart profile preserves aspect ratio');
  check(sp.x+sp.iw+sp.right===3507&&sp.y+sp.ih+sp.bottom===4960,'complete A3 raster');
- check(printPositionReserve(2480,3507,smart,{sheet:'A4',perSheet:1,width:21,height:29.7}).mm===0,'Smart profile ignored outside A3');
+ check(printPositionReserve(2480,3507,smart,{sheet:'A4',perSheet:1,width:21,height:29.7}).mm>0,'Smart profile applied to full A4');
  check(normalizePrintPosition(smart).guardProfile==='smart360-left'&&printTransformSignature({printPosition:smart})!==printTransformSignature({printPosition:p}),'profile persists and changes signature');
  bad=false;try{normalizePrintPosition({...p,guardProfile:'unknown'})}catch{bad=true}check(bad,'invalid Smart profile rejected');
  const expectedScale=Math.max((297+3.387*2)/297,(420+2.963+4.939)/420);
  check(Math.abs(sp.iw*expectedScale-3507)<1&&Math.abs(sp.ih*expectedScale-4960)<1,'inverse cover scale');
  calls=[];const profiled=await correctedPrintSource(source,{printPosition:smart},portrait,300);
  check(profiled.w===3507&&profiled.h===4960&&calls.filter(x=>x[0]==='draw').length===5,'Smart profile output uses bleed and correct raster');
+ const api=window.epsonPaperRules;
+ check(api.all().length===440&&api.checksum()===3647722457,'all exact source records');
+ check(api.get(62,360).signed.join(',')==='-48,-42,-48,-70'&&api.get(0,360).signed.join(',')==='-36,-42,-36,-70','different A3 and A4 margins');
+ check(api.get(3,360,270).signed.join(',')==='-42,-36,-70,-36','A5 left rotation');
+ check(api.get(3,360,180).signed.join(',')==='-36,-70,-36,-42','A5 reverse feed');
+ check(api.get(48,600).bordered[0]===235,'600 dpi rounding exception retained');
+ check(api.forSheet({sheet:'A5',perSheet:1,width:15,height:21},360,0)===null,'150x210 not A5');
+ check(api.forSheet({sheet:'10×15',perSheet:1,width:10,height:15},300,0)===null,'anomalous 300 dpi source excluded');
+ check(api.forSheet({sheet:'10×15',perSheet:1,width:10,height:15},360,0).id===13,'10x15 exact profile');
+ check(printPositionReserve(1748,2480,{...p,guardProfile:'smart720-down'},{sheet:'A5',perSheet:1,width:14.8,height:21}).y>printPositionReserve(1748,2480,{...p,guardProfile:'smart720-down'},{sheet:'A5',perSheet:1,width:14.8,height:21}).bottom,'reverse feed geometry');
+ check(printPositionReserve(826,1181,smart,{sheet:'A4',perSheet:8,width:7,height:10}).mm===0,'label grids unaffected');
+ const buf=new ArrayBuffer(40),dv=new DataView(buf);[1,62,4209,5953,1,1,-42,-48,-70,-48].forEach((v,i)=>dv.setInt32(i*4,v,true));
+ check(api.parseDat(buf)[0].modes[0].signed.join(',')==='-48,-42,-48,-70','DAT field order');
+ bad=false;try{api.parseDat(buf.slice(0,32))}catch{bad=true}check(bad,'truncated DAT rejected');
+ check(api.ipp.orientationTests.swapped.margin0==='0x0000'&&api.ipp.orientationTests.portrait.margin0==='0x040E'&&!api.ipp.orientationTests.physicalPrint,'IPP validation not physical printing');
  return n;
 `;
- return new Function('return (async()=>{'+mock+core+normalize+sig+render+cases+'})();')();
+ return new Function('window','return (async()=>{'+mock+core+normalize+sig+render+cases+'})();')({epsonPaperRules:api});
 }
 
 const s=fs.readFileSync(require('node:path').join(__dirname,'../fbs-orders.js'),'utf8'),slice=(a,b)=>s.slice(s.indexOf(a),s.indexOf(b,s.indexOf(a)));runTests(slice('function normalizePrintPosition','async function editPrintPosition'),slice('function normalizePrintCrop','function printCropKey'),slice('function printSettingsKey','function cropRect'),slice('async function correctedPrintSource','async function editPrintColor')).then(n=>console.log(n+' print positioning checks passed')).catch(e=>{console.error(e);process.exitCode=1});
